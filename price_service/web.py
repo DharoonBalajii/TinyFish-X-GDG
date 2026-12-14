@@ -8,6 +8,7 @@ from __future__ import annotations
 from html import escape
 
 from .models import Offer, PriceCheckRun, RetailerResult
+from .format import friendly_reason
 from .normalise import inr
 
 CSS = r"""/* Hallmark · shape: app screen · genre: modern-minimal · theme: Wayfind (deal 1/3, seed whatsapp-price-checker-results-e605·5db62c00·2026-12-14·r0)
@@ -157,7 +158,7 @@ def _board(run: PriceCheckRun, stages: dict[str, str], running: bool) -> str:
         stage = stages.get(r.retailer) if running else None
         if not stage:
             if r.status == "ok" and not r.offers_read:
-                stage = r.reason or "Bank offers not read"
+                stage = friendly_reason(r)
             elif r.status == "ok":
                 stage = f"{len(r.offers)} offers read" + (" (cached)" if r.cached else "")
             else:

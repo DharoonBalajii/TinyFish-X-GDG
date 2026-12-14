@@ -9,8 +9,38 @@ from .models import PriceCheckRun, RetailerResult
 from .normalise import inr
 
 ICON = {"pending": "⏳", "ok": "✅", "low_confidence": "⚠️", "out_of_stock": "🚫", "not_found": "❔", "blocked": "⛔", "failed": "❌"}
-STATUS_WORD = {"pending": "still reading", "out_of_stock": "out of stock", "not_found": "not found", "blocked": "blocked by the site",
-               "failed": "could not read", "low_confidence": "unsure match"}
+STATUS_WORD = {"pending": "still reading", "out_of_stock": "out of stock", "not_found": "not listed", "blocked": "bot check",
+               "failed": "not reachable", "low_confidence": "unsure match"}
+
+
+def friendly_reason(r: RetailerResult) -> str:
+    """A plain sentence for people. The technical reason stays in the JSON/CSV export and the logs."""
+    why = (r.reason or "").lower()
+    if r.status == "failed":
+        return "Couldn't load this store just now."
+    if r.status == "blocked":
+        return "The store's bot check stopped us. Open the store to see the price yourself."
+    if r.status == "not_found":
+        return "This store doesn't list this exact model."
+    if r.status == "out_of_stock":
+        return "Out of stock right now."
+    if r.status == "pending":
+        return "Still reading..."
+    if r.status == "low_confidence":
+        if "misread" in why:
+            return "The price looked wrong, so it isn't counted. Check it on the store."
+        if "bundle" in why:
+            return "This listing may include extras. Check it on the store."
+        return "This may be a different variant. Check it on the store."
+    if r.status == "ok" and not r.offers_read:
+        if "still reading" in why:
+            return "Reading bank offers..."
+        return "Bank offers couldn't be read this time."
+    return ""
+
+
+def all_unreachable(run: PriceCheckRun) -> bool:
+    return bool(run.results) and all(r.status in ("failed", "blocked") and not r.listed_price for r in run.results)
 
 
 def _line(r: RetailerResult) -> str:
@@ -29,10 +59,15 @@ def _line(r: RetailerResult) -> str:
         if not r.offers_read:
             bits.append("offers not read")
         return f"{head}: {' '.join(parts)}" + (f" ({'; '.join(bits)})" if bits else "")
-    return f"{head}: {STATUS_WORD.get(r.status, r.status)}" + (f" — {r.reason[:70]}" if r.reason else "")
+    if r.status == "out_of_stock":
+        return f"{head}: out of stock"
+    return f"{head}: {friendly_reason(r)}"
 
 
 def whatsapp_summary(run: PriceCheckRun, results_url: str) -> str:
+    if all_unreachable(run):
+        return (f"*{run.spec.label()}*\n😕 I couldn't reach Amazon.in, Flipkart, Croma or Reliance Digital just now. "
+                "Please try again in a few minutes.")
     rec = run.recommendation
     by = {r.retailer: r for r in run.results}
     lines = [f"*{run.spec.label()}*" + (f" · pincode {run.pincode}" if run.pincode else "")]
@@ -55,7 +90,7 @@ def whatsapp_summary(run: PriceCheckRun, results_url: str) -> str:
             lines.append(f"Buy here → {w.product_url}")
     else:
         lines.append("")
-        lines.append("No retailer gave a confirmed price for this exact product.")
+        lines.append("None of the four stores showed a price for this exact product right now.")
     if any(r.delivery_estimate and not r.delivery_for_pincode for r in run.results):
         lines.append("*delivery for the site's default location, not your pincode")
     when = (run.finished_at or run.started_at)[11:16]

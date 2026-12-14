@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hmac
 import json
 import logging
@@ -43,7 +44,23 @@ mcp = MCPServer(
 )
 
 
+SORRY = json.dumps({"ok": False, "message": "Sorry, something went wrong on my side. Please try again in a minute."})
+
+
+def safe(fn):
+    """No tool ever hands Hermes a traceback: the details go to the log, the user gets one plain sentence."""
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        try:
+            return await fn(*args, **kwargs)
+        except Exception:
+            log.exception("tool %s failed", fn.__name__)
+            return SORRY
+    return wrapper
+
+
 @mcp.tool()
+@safe
 async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None = None, storage_gb: str | None = None,
                       colour: str | None = None, pincode: str | None = None, budget: str | None = None) -> str:
     """Check the live price of one exact product on Amazon.in, Flipkart, Croma and Reliance Digital.
@@ -58,6 +75,7 @@ async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None =
 
 
 @mcp.tool()
+@safe
 async def save_profile(chat_id: str, pincode: str | None = None, cards: list[dict] | None = None) -> str:
     """Save the user's delivery pincode and/or their cards. cards: list of {"bank": "HDFC", "type": "credit"|"debit"}.
     Only bank name and card type: never card numbers. Passing cards replaces the saved list ([] clears it)."""
@@ -65,6 +83,7 @@ async def save_profile(chat_id: str, pincode: str | None = None, cards: list[dic
 
 
 @mcp.tool()
+@safe
 async def get_profile(chat_id: str) -> str:
     """The user's saved pincode, cards and number of tracked products. Call this at the start of a chat:
     if the pincode is missing, ask for it (and which bank cards they have) before checking prices."""
@@ -72,18 +91,21 @@ async def get_profile(chat_id: str) -> str:
 
 
 @mcp.tool()
+@safe
 async def save_cards(chat_id: str, cards: list[dict]) -> str:
     """Save the user's cards as [{"bank": "HDFC", "type": "credit"}]. Bank and type only, never numbers."""
     return json.dumps(dd.save_profile(chat_id, None, cards), ensure_ascii=False)
 
 
 @mcp.tool()
+@safe
 async def list_cards(chat_id: str) -> str:
     """The user's saved cards (bank and type only)."""
     return json.dumps(dd.get_profile(chat_id)["cards"], ensure_ascii=False)
 
 
 @mcp.tool()
+@safe
 async def track_price(chat_id: str, target_price: str, retailer: str = "best", run_id: str | None = None) -> str:
     """Watch a product from the user's latest check and message them when it drops to target_price or below.
     retailer: "best" (the recommended one) or amazon / flipkart / croma / reliance."""
@@ -91,18 +113,21 @@ async def track_price(chat_id: str, target_price: str, retailer: str = "best", r
 
 
 @mcp.tool()
+@safe
 async def list_tracks(chat_id: str) -> str:
     """Products the user is tracking, with track_id, target and last seen price."""
     return json.dumps(dd.list_tracks(chat_id), ensure_ascii=False)
 
 
 @mcp.tool()
-async def stop_tracking(chat_id: str, track_id: int) -> str:
+@safe
+async def stop_tracking(chat_id: str, track_id: str) -> str:
     """Stop tracking one product (track_id from list_tracks)."""
     return json.dumps(await dd.stop_tracking(chat_id, track_id), ensure_ascii=False)
 
 
 @mcp.tool()
+@safe
 async def forget_me(chat_id: str) -> str:
     """Delete everything stored about the user: pincode, cards, tracks, alerts and past checks (/forget)."""
     return json.dumps(await dd.forget_me(chat_id), ensure_ascii=False)

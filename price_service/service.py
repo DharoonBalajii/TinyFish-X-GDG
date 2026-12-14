@@ -62,6 +62,11 @@ def normalise_cards(cards) -> list[dict] | str:
     return out
 
 
+def _body(text: str) -> str:
+    """Summary without the time line, to tell whether the final result differs from the quick one."""
+    return "\n".join(l for l in text.splitlines() if not l.startswith("Checked "))
+
+
 class DealDost:
     def __init__(self, s: Settings, tf: TinyFish | None = None, store: Store | None = None):
         self.s = s
@@ -181,15 +186,24 @@ class DealDost:
                 except asyncio.TimeoutError:
                     pass
                 if ready_sent["v"] == "preliminary":   # the chat got the quick answer; push the final one
-                    self.store.queue_alert(chat_id, "✅ *Final result* (bank offers read)\n" + whatsapp_summary(run, self.results_url(run.run_id)))
+                    final = whatsapp_summary(run, self.results_url(run.run_id))
+                    if _body(final) == _body(sent_text["v"]):
+                        self.store.queue_alert(chat_id, "✅ Done. The prices above are final.")
+                    else:
+                        self.store.queue_alert(chat_id, "✅ *Final result*\n" + final)
             except Exception:
                 log.exception("check %s failed", run_id)
+                self._close_failed_run(run_id)
                 await self.events.add(run_id, {"type": "error"})
                 ready.set()
+                if ready_sent["v"] == "preliminary":
+                    self.store.queue_alert(chat_id, "I couldn't finish reading bank offers this time. "
+                                                    "The prices I sent above still stand.")
             finally:
                 self.active.pop(chat_id, None)
 
         ready_sent = {"v": None}
+        sent_text = {"v": ""}
         replied = asyncio.Event()
         task = self._spawn(go())
         self.active[chat_id] = task
@@ -205,9 +219,27 @@ class DealDost:
         ready_sent["v"] = "done" if done else "preliminary"
         replied.set()
         text = whatsapp_summary(run, self.results_url(run_id))
+        sent_text["v"] = text
         if not done:
-            text += "\n⏳ TinyFish agents are still reading bank offers (and Croma's price). I'll message you the final result in about 2 minutes."
+            text += "\n⏳ Still reading bank offers. I'll send the final prices in about 2 minutes."
         return {"ok": True, "final": done, "run_id": run_id, "results_url": self.results_url(run_id), "summary": text}
+
+    def _close_failed_run(self, run_id: str) -> None:
+        """A crashed check must not leave its page on "Checking now" forever."""
+        try:
+            raw = self.store.get_run_json(run_id)
+            if not raw:
+                return
+            run = PriceCheckRun.model_validate_json(raw)
+            if run.state == "running":
+                run.state = "done" if any(r.listed_price for r in run.results) else "error"
+                for r in run.results:
+                    if r.status == "pending":
+                        r.status, r.reason = "failed", "The check stopped before this store was read."
+                run.finished_at = run.finished_at or now_ist()
+                self.store.save_run(run)
+        except Exception:
+            log.exception("could not close run %s", run_id)
 
     # ---- tracking -----------------------------------------------------------------------------------
     async def track_price(self, chat_id: str, target_price, retailer: str = "best", run_id: str | None = None) -> dict:
@@ -253,8 +285,12 @@ class DealDost:
                         "last_checked": t["last_checked_at"], "url": t["product_url"]})
         return out
 
-    async def stop_tracking(self, chat_id: str, track_id: int) -> dict:
-        t = self.store.stop_track(chat_id, int(track_id))
+    async def stop_tracking(self, chat_id: str, track_id) -> dict:
+        try:
+            tid = int(str(track_id).strip().lstrip("#"))
+        except ValueError:
+            return {"ok": False, "message": "I couldn't find that tracked product. Say \"my alerts\" to see the list."}
+        t = self.store.stop_track(chat_id, tid)
         if not t:
             return {"ok": False, "message": "I couldn't find that tracked product."}
         if t.get("monitor_id"):
