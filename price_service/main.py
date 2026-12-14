@@ -1,0 +1,281 @@
+"""DealDost price service: one process, two listeners.
+
+127.0.0.1:8765  private: MCP (for Hermes) + /internal/alerts, both behind the shared-secret header
+127.0.0.1:8766  public via Cloudflare tunnel: results pages, exports, TinyMonitor webhook
+
+Run:  python -m price_service.main
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hmac
+import json
+import logging
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from mcp.server.mcpserver import MCPServer
+
+from .config import settings
+from .format import to_csv
+from .models import PriceCheckRun
+from .security import setup_logging
+from .service import DealDost
+from .web import RESULT_HTML
+
+log = logging.getLogger("dealdost.main")
+S = settings()
+setup_logging([S.tinyfish_api_key, S.mcp_secret, S.webhook_token])
+dd = DealDost(S)
+
+# ---- MCP tools (Hermes) -------------------------------------------------------------------------------
+# chat_id is overwritten by the Hermes plugin dealdost_identity with the real WhatsApp sender.
+mcp = MCPServer(
+    name="dealdost",
+    instructions=(
+        "DealDost checks live gadget prices on Amazon.in, Flipkart, Croma and Reliance Digital using TinyFish "
+        "web agents. Always pass chat_id (any value; it is replaced with the real sender). Never compute prices "
+        "yourself: repeat the summary the tools return."
+    ),
+)
+
+
+@mcp.tool()
+async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None = None, storage_gb: str | None = None,
+                      colour: str | None = None, pincode: str | None = None, budget: str | None = None) -> str:
+    """Check the live price of one exact product on Amazon.in, Flipkart, Croma and Reliance Digital.
+
+    brand: e.g. "Apple". model: e.g. "iPhone 16" (no storage in it if you pass storage_gb).
+    storage_gb / ram_gb: e.g. "128" or "1TB". colour: optional. pincode: only if the user gives a new one
+    (the saved one is used otherwise). budget: optional max price in rupees.
+    Returns JSON: either {needs_clarification, question} (ask the user that question) or {summary, results_url}.
+    Send the summary to the user as it is."""
+    res = await dd.check_price(chat_id, brand, model, ram_gb, storage_gb, colour, pincode, budget)
+    return json.dumps(res, ensure_ascii=False)
+
+
+@mcp.tool()
+async def save_profile(chat_id: str, pincode: str | None = None, cards: list[dict] | None = None) -> str:
+    """Save the user's delivery pincode and/or their cards. cards: list of {"bank": "HDFC", "type": "credit"|"debit"}.
+    Only bank name and card type: never card numbers. Passing cards replaces the saved list ([] clears it)."""
+    return json.dumps(dd.save_profile(chat_id, pincode, cards), ensure_ascii=False)
+
+
+@mcp.tool()
+async def get_profile(chat_id: str) -> str:
+    """The user's saved pincode, cards and number of tracked products. Call this at the start of a chat:
+    if the pincode is missing, ask for it (and which bank cards they have) before checking prices."""
+    return json.dumps(dd.get_profile(chat_id), ensure_ascii=False)
+
+
+@mcp.tool()
+async def save_cards(chat_id: str, cards: list[dict]) -> str:
+    """Save the user's cards as [{"bank": "HDFC", "type": "credit"}]. Bank and type only, never numbers."""
+    return json.dumps(dd.save_profile(chat_id, None, cards), ensure_ascii=False)
+
+
+@mcp.tool()
+async def list_cards(chat_id: str) -> str:
+    """The user's saved cards (bank and type only)."""
+    return json.dumps(dd.get_profile(chat_id)["cards"], ensure_ascii=False)
+
+
+@mcp.tool()
+async def track_price(chat_id: str, target_price: str, retailer: str = "best", run_id: str | None = None) -> str:
+    """Watch a product from the user's latest check and message them when it drops to target_price or below.
+    retailer: "best" (the recommended one) or amazon / flipkart / croma / reliance."""
+    return json.dumps(await dd.track_price(chat_id, target_price, retailer, run_id), ensure_ascii=False)
+
+
+@mcp.tool()
+async def list_tracks(chat_id: str) -> str:
+    """Products the user is tracking, with track_id, target and last seen price."""
+    return json.dumps(dd.list_tracks(chat_id), ensure_ascii=False)
+
+
+@mcp.tool()
+async def stop_tracking(chat_id: str, track_id: int) -> str:
+    """Stop tracking one product (track_id from list_tracks)."""
+    return json.dumps(await dd.stop_tracking(chat_id, track_id), ensure_ascii=False)
+
+
+@mcp.tool()
+async def forget_me(chat_id: str) -> str:
+    """Delete everything stored about the user: pincode, cards, tracks, alerts and past checks (/forget)."""
+    return json.dumps(await dd.forget_me(chat_id), ensure_ascii=False)
+
+
+@mcp.tool()
+async def get_pending_alerts() -> str:
+    """Return queued price-drop alerts as [{chat_id, message}] and mark them delivered. (The alert timer
+    normally sends these; this tool exists for a Hermes cron job.)"""
+    rows = dd.pending_alerts(mark_delivered=True)
+    return json.dumps([{"chat_id": r["chat_id"], "message": r["message"]} for r in rows], ensure_ascii=False)
+
+
+def _secret_ok(headers) -> bool:
+    got = headers.get("x-dealdost-secret", "")
+    return bool(S.mcp_secret) and hmac.compare_digest(got, S.mcp_secret)
+
+
+def private_app():
+    inner = mcp.streamable_http_app(streamable_http_path="/mcp", stateless_http=True, json_response=True)
+    api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @api.post("/internal/alerts/lease")
+    async def lease(request: Request):
+        if not _secret_ok(request.headers):
+            raise HTTPException(401)
+        return dd.pending_alerts(mark_delivered=False)
+
+    @api.post("/internal/alerts/ack")
+    async def ack(request: Request):
+        if not _secret_ok(request.headers):
+            raise HTTPException(401)
+        body = await request.json()
+        dd.store.ack_alerts([int(i) for i in body.get("ids", [])])
+        return {"ok": True}
+
+    async def app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            await inner(scope, receive, send)
+            return
+        if scope["type"] == "http":
+            if scope["path"].startswith("/internal/"):
+                await api(scope, receive, send)
+                return
+            headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers") or []}
+            if not _secret_ok(headers):
+                resp = PlainTextResponse("unauthorized", status_code=401)
+                await resp(scope, receive, send)
+                return
+        await inner(scope, receive, send)
+
+    return app
+
+
+# ---- public web ---------------------------------------------------------------------------------------
+web = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+SEC_HEADERS = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
+               "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex"}
+
+
+def _run_or_404(run_id: str) -> str:
+    if not (len(run_id) == 32 and all(c in "0123456789abcdef" for c in run_id)):
+        raise HTTPException(404)
+    raw = dd.store.get_run_json(run_id)
+    if not raw:
+        raise HTTPException(404)
+    return raw
+
+
+def _public_json(raw: str) -> dict:
+    d = json.loads(raw)
+    d.pop("chat_id", None)   # never show who asked
+    return d
+
+
+@web.get("/", response_class=HTMLResponse)
+async def home():
+    return HTMLResponse("<!doctype html><meta charset=utf-8><title>DealDost</title><p style='font-family:system-ui;"
+                        "padding:2rem'>DealDost: live gadget prices on WhatsApp, read by TinyFish web agents.",
+                        headers=SEC_HEADERS)
+
+
+@web.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
+@web.get("/r/{run_id}", response_class=HTMLResponse)
+async def result_page(run_id: str):
+    _run_or_404(run_id)
+    return HTMLResponse(RESULT_HTML.replace("__RUN_ID__", run_id), headers={
+        **SEC_HEADERS, "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
+        "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"})
+
+
+@web.get("/r/{run_id}.json")
+async def result_json(run_id: str):
+    d = _public_json(_run_or_404(run_id))
+    return JSONResponse(d, headers={**SEC_HEADERS, "Content-Disposition": f'inline; filename="dealdost-{run_id}.json"'})
+
+
+@web.get("/r/{run_id}.csv")
+async def result_csv(run_id: str):
+    run = PriceCheckRun.model_validate_json(_run_or_404(run_id))
+    return Response(to_csv(run), media_type="text/csv",
+                    headers={**SEC_HEADERS, "Content-Disposition": f'attachment; filename="dealdost-{run_id}.csv"'})
+
+
+@web.get("/r/{run_id}/events")
+async def result_events(run_id: str, request: Request):
+    _run_or_404(run_id)
+
+    async def gen():
+        sent = 0
+        for _ in range(900):   # at most ~15 minutes
+            if await request.is_disconnected():
+                return
+            evs = dd.events.events.get(run_id, [])
+            while sent < len(evs):
+                yield f"data: {json.dumps(evs[sent])}\n\n"
+                if evs[sent].get("type") in ("done", "error"):
+                    return
+                sent += 1
+            if not evs or sent == len(evs):
+                raw = dd.store.get_run_json(run_id)
+                if raw and json.loads(raw).get("state") == "done" and not evs:
+                    yield 'data: {"type": "done"}\n\n'
+                    return
+            async with dd.events.cond:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(dd.events.cond.wait(), timeout=15)
+            yield ": ping\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={**SEC_HEADERS, "Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@web.post("/hooks/tinymonitor/{token}")
+async def monitor_hook(token: str, request: Request):
+    if not S.webhook_token or not hmac.compare_digest(token, S.webhook_token):
+        raise HTTPException(404)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(400)
+    dd._spawn(dd.on_monitor_webhook(payload))   # answer fast; TinyMonitor retries slow endpoints
+    return {"ok": True}
+
+
+async def tunnel_watch():
+    while True:
+        try:
+            if await dd.refresh_public_url():
+                await dd.sync_monitor_webhooks()
+            dd.store.prune_runs()
+        except Exception as e:
+            log.warning("tunnel watch: %r", e)
+        await asyncio.sleep(60)
+
+
+async def main() -> None:
+    priv = uvicorn.Server(uvicorn.Config(private_app(), host=S.mcp_host, port=S.mcp_port, log_level="warning",
+                                         lifespan="on"))
+    pub = uvicorn.Server(uvicorn.Config(web, host=S.web_host, port=S.web_port, log_level="warning",
+                                        proxy_headers=True, forwarded_allow_ips="127.0.0.1"))
+    log.info("DealDost up: MCP on %s:%d, web on %s:%d", S.mcp_host, S.mcp_port, S.web_host, S.web_port)
+    watcher = asyncio.create_task(tunnel_watch())
+    try:
+        await asyncio.gather(priv.serve(), pub.serve())
+    finally:
+        watcher.cancel()
+        await dd.tf.aclose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

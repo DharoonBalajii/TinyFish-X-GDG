@@ -1,0 +1,319 @@
+"""The DealDost service: everything the MCP tools, the web page and the webhook call into."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections import defaultdict
+
+import httpx
+
+from .config import Settings
+from .format import whatsapp_summary
+from .models import Card, PriceCheckRun, ProductSpec
+from .normalise import inr, now_ist
+from .offers import detect_banks
+from .parse import Clarification, build_spec, valid_pincode
+from .pipeline import Pipeline
+from .retailers import RETAILERS, agent_goal, AGENT_SCHEMA, parse_fetch_page
+from .security import CARD_REPLY, looks_like_card_number
+from .store import Store
+from .tinyfish import TinyFish, TinyFishError
+from .normalise import parse_inr
+
+log = logging.getLogger("dealdost.service")
+
+
+class RunEvents:
+    """In-memory event log per run, for the live progress page (SSE)."""
+
+    def __init__(self):
+        self.events: dict[str, list[dict]] = defaultdict(list)
+        self.cond = asyncio.Condition()
+
+    async def add(self, run_id: str, ev: dict) -> None:
+        async with self.cond:
+            ev = {**ev, "t": round(time.time(), 1)}
+            self.events[run_id].append(ev)
+            if len(self.events) > 200:   # keep memory small
+                for k in list(self.events)[:50]:
+                    self.events.pop(k, None)
+            self.cond.notify_all()
+
+
+def normalise_cards(cards) -> list[dict] | str:
+    """Validate [{bank, type}] and map bank names to canonical ones. Returns an error string on bad input."""
+    out = []
+    for c in cards or []:
+        if not isinstance(c, dict):
+            return "Each card needs a bank and a type (credit or debit)."
+        bank = str(c.get("bank", "")).strip()
+        typ = str(c.get("type", "")).strip().lower()
+        if typ.startswith("cred"):
+            typ = "credit"
+        elif typ.startswith("deb"):
+            typ = "debit"
+        if not bank or typ not in ("credit", "debit"):
+            return "Each card needs a bank and a type (credit or debit)."
+        found = detect_banks(bank)
+        out.append({"bank": found[0] if found else bank.title()[:40], "type": typ})
+    return out
+
+
+class DealDost:
+    def __init__(self, s: Settings, tf: TinyFish | None = None, store: Store | None = None):
+        self.s = s
+        self.tf = tf or TinyFish(s.tinyfish_api_key)
+        self.store = store or Store(s.db_path)
+        self.pipeline = Pipeline(self.tf, self.store, agent_slots=s.agent_slots, agent_deadline=s.agent_deadline)
+        self.events = RunEvents()
+        self.active: dict[str, asyncio.Task] = {}
+        self._public_url = s.public_url
+        self._bg: set[asyncio.Task] = set()
+
+    # ---- public URL (fixed domain or Cloudflare quick tunnel) -----------------------------------------
+    @property
+    def public_url(self) -> str:
+        return self._public_url or "http://127.0.0.1:%d" % self.s.web_port
+
+    async def refresh_public_url(self) -> bool:
+        """With no fixed domain, ask cloudflared which quick-tunnel hostname it got. True if it changed."""
+        if self.s.public_url:
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                r = await c.get(f"http://{self.s.tunnel_metrics}/quicktunnel")
+                host = r.json().get("hostname")
+        except Exception:
+            return False
+        if host and f"https://{host}" != self._public_url:
+            self._public_url = f"https://{host}"
+            log.info("public URL is now %s", self._public_url)
+            return True
+        return False
+
+    def results_url(self, run_id: str) -> str:
+        return f"{self.public_url}/r/{run_id}"
+
+    def webhook_url(self) -> str:
+        return f"{self.public_url}/hooks/tinymonitor/{self.s.webhook_token}"
+
+    def _spawn(self, coro) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
+        return t
+
+    # ---- profile ------------------------------------------------------------------------------------
+    def save_profile(self, chat_id: str, pincode: str | None = None, cards: list | None = None) -> dict:
+        if looks_like_card_number(pincode, cards):
+            return {"ok": False, "message": CARD_REPLY}
+        msgs = []
+        if pincode is not None:
+            p = valid_pincode(pincode)
+            if not p:
+                return {"ok": False, "message": "That pincode doesn't look right. Indian pincodes have 6 digits, e.g. 628001."}
+            self.store.set_pincode(chat_id, p)
+            msgs.append(f"pincode {p}")
+        if cards is not None:
+            norm = normalise_cards(cards)
+            if isinstance(norm, str):
+                return {"ok": False, "message": norm}
+            self.store.set_cards(chat_id, norm)
+            msgs.append("cards: " + (", ".join(f"{c['bank']} {c['type']}" for c in norm) or "none"))
+        self.store.ensure_user(chat_id)
+        return {"ok": True, "saved": msgs, **self.get_profile(chat_id)}
+
+    def get_profile(self, chat_id: str) -> dict:
+        return {"pincode": self.store.get_pincode(chat_id), "cards": self.store.get_cards(chat_id),
+                "tracks": len(self.store.list_tracks(chat_id))}
+
+    async def forget_me(self, chat_id: str) -> dict:
+        t = self.active.pop(chat_id, None)
+        if t:
+            t.cancel()
+        res = self.store.forget(chat_id)
+        for mid in res["monitor_ids"]:
+            try:
+                await self.tf.delete_monitor(mid)
+            except Exception as e:
+                log.warning("delete monitor failed: %s", e)
+        return {"ok": True, "message": "Done. I deleted your pincode, cards, tracked products, alerts and past checks."}
+
+    # ---- price check --------------------------------------------------------------------------------
+    async def check_price(self, chat_id: str, brand: str, model: str, ram_gb=None, storage_gb=None, colour=None,
+                          pincode=None, budget=None, wait_s: float = 75.0) -> dict:
+        if looks_like_card_number(brand, model, ram_gb, storage_gb, colour, pincode, budget):
+            return {"ok": False, "message": CARD_REPLY}
+        spec = build_spec(brand or "", model or "", ram_gb=ram_gb, storage_gb=storage_gb, colour=colour,
+                          raw_query=f"{brand or ''} {model or ''}".strip())
+        if isinstance(spec, Clarification):
+            return {"ok": False, "needs_clarification": True, "question": spec.question, "missing": spec.missing}
+        prev = self.active.get(chat_id)
+        if prev and not prev.done():
+            return {"ok": False, "message": "I'm still checking your last product. I'll send the result as soon as it's ready."}
+        if self.store.checks_last_hour(chat_id) >= self.s.checks_per_hour:
+            return {"ok": False, "message": f"You've reached {self.s.checks_per_hour} checks this hour. Please try again a little later."}
+        pin = valid_pincode(pincode) if pincode else self.store.get_pincode(chat_id)
+        if pincode and not pin:
+            return {"ok": False, "message": "That pincode doesn't look right. Indian pincodes have 6 digits."}
+        cards = [Card(**c) for c in self.store.get_cards(chat_id)]
+        b = parse_inr(budget) if budget else None
+        self.store.ensure_user(chat_id)
+        self.store.record_check(chat_id)
+
+        import uuid
+        run_id = uuid.uuid4().hex
+        ready = asyncio.Event()
+
+        async def emit(ev: dict) -> None:
+            await self.events.add(run_id, ev)
+            if ev.get("type") in ("preliminary", "done"):
+                ready.set()
+
+        async def go() -> None:
+            try:
+                run = await self.pipeline.run(chat_id, spec, pin, cards, budget=b, emit=emit, run_id=run_id)
+                try:
+                    await asyncio.wait_for(replied.wait(), timeout=30)
+                except asyncio.TimeoutError:
+                    pass
+                if ready_sent["v"] == "preliminary":   # the chat got the quick answer; push the final one
+                    self.store.queue_alert(chat_id, "✅ *Final result* (bank offers read)\n" + whatsapp_summary(run, self.results_url(run.run_id)))
+            except Exception:
+                log.exception("check %s failed", run_id)
+                await self.events.add(run_id, {"type": "error"})
+                ready.set()
+            finally:
+                self.active.pop(chat_id, None)
+
+        ready_sent = {"v": None}
+        replied = asyncio.Event()
+        task = self._spawn(go())
+        self.active[chat_id] = task
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=wait_s)
+        except asyncio.TimeoutError:
+            pass
+        raw = self.store.get_run_json(run_id)
+        if not raw:
+            return {"ok": False, "message": "Something went wrong starting the check. Please try again."}
+        run = PriceCheckRun.model_validate_json(raw)
+        done = run.state == "done"
+        ready_sent["v"] = "done" if done else "preliminary"
+        replied.set()
+        text = whatsapp_summary(run, self.results_url(run_id))
+        if not done:
+            text += "\n⏳ TinyFish agents are still reading bank offers (and Croma's price). I'll message you the final result in about 2 minutes."
+        return {"ok": True, "final": done, "run_id": run_id, "results_url": self.results_url(run_id), "summary": text}
+
+    # ---- tracking -----------------------------------------------------------------------------------
+    async def track_price(self, chat_id: str, target_price, retailer: str = "best", run_id: str | None = None) -> dict:
+        target = parse_inr(target_price)
+        if not target:
+            return {"ok": False, "message": "Tell me the target price, e.g. 'alert me under ₹65,000'."}
+        run_id = run_id or self.store.latest_run_id(chat_id)
+        raw = self.store.get_run_json(run_id) if run_id else None
+        if not raw:
+            return {"ok": False, "message": "Check a product first, then ask me to track it."}
+        run = PriceCheckRun.model_validate_json(raw)
+        if run.chat_id != chat_id:
+            return {"ok": False, "message": "I can only track your own checks."}
+        key = run.recommendation.lowest_effective if retailer in (None, "", "best") else retailer.lower()
+        rr = next((r for r in run.results if r.retailer == key or r.retailer_label.lower() == key), None)
+        if not rr or not rr.product_url or rr.status not in ("ok", "low_confidence"):
+            return {"ok": False, "message": "I don't have a confirmed product page for that retailer to track."}
+        if self.store.count_active_tracks() >= self.s.max_tracks:
+            return {"ok": False, "message": "Tracking is full right now. Please stop an old track first."}
+        tid = self.store.add_track(chat_id, run.spec.model_dump_json(), rr.retailer, rr.product_url, target,
+                                   rr.listed_price, rr.retrieved_at)
+        try:
+            m = await self.tf.create_monitor(rr.product_url, name=f"dealdost-{tid}", schedule_cron=self.s.monitor_cron,
+                                             webhook_url=self.webhook_url(),
+                                             purpose=f"The selling price of {run.spec.label()} drops")
+            self.store.set_track_monitor(tid, m["monitor"]["id"])
+        except (TinyFishError, KeyError) as e:
+            self.store.stop_track(chat_id, tid)
+            return {"ok": False, "message": f"Couldn't start tracking ({e}). Please try again later."}
+        note = ""
+        if rr.listed_price and rr.listed_price <= target:
+            note = f" It's already {inr(rr.listed_price)}, at or below your target."
+        return {"ok": True, "track_id": tid,
+                "message": f"Tracking {run.spec.label()} on {rr.retailer_label}. I'll message you when it's {inr(target)} "
+                           f"or less (checked every 2 hours by TinyMonitor).{note}"}
+
+    def list_tracks(self, chat_id: str) -> list[dict]:
+        out = []
+        for t in self.store.list_tracks(chat_id):
+            spec = ProductSpec.model_validate_json(t["spec_json"])
+            out.append({"track_id": t["id"], "product": spec.label(), "retailer": RETAILERS[t["retailer"]].label,
+                        "target": inr(t["target_price"]), "last_price": inr(t["last_price"]),
+                        "last_checked": t["last_checked_at"], "url": t["product_url"]})
+        return out
+
+    async def stop_tracking(self, chat_id: str, track_id: int) -> dict:
+        t = self.store.stop_track(chat_id, int(track_id))
+        if not t:
+            return {"ok": False, "message": "I couldn't find that tracked product."}
+        if t.get("monitor_id"):
+            try:
+                await self.tf.delete_monitor(t["monitor_id"])
+            except Exception as e:
+                log.warning("delete monitor failed: %s", e)
+        return {"ok": True, "message": "Stopped tracking it."}
+
+    async def on_monitor_webhook(self, payload: dict) -> None:
+        mid = payload.get("fetch_monitor_id")
+        track = self.store.track_by_monitor(mid) if mid else None
+        if not track:
+            return
+        if payload.get("outcome") == "unchanged" and track["last_price"] is not None:
+            self.store.update_track_price(track["id"], track["last_price"], now_ist())
+            return
+        r = RETAILERS[track["retailer"]]
+        price = None
+        try:   # re-read with TinyFetch (free); Croma needs the agent because its price is script-rendered
+            if r.fetch_has_price:
+                f = await self.tf.fetch([track["product_url"]])
+                if f.get("results"):
+                    price = parse_fetch_page(f["results"][0], r).get("listed_price")
+            else:
+                spec = ProductSpec.model_validate_json(track["spec_json"])
+                o = await self.tf.agent(track["product_url"], agent_goal(r, spec.label(), None, mode="full"),
+                                        output_schema=AGENT_SCHEMA, deadline_s=self.s.agent_deadline)
+                if o.status == "COMPLETED" and isinstance(o.result, dict) and o.result.get("status") == "ok":
+                    price = parse_inr(o.result.get("selling_price_text"))
+        except TinyFishError as e:
+            log.warning("re-check for track %s failed: %s", track["id"], e)
+            return
+        at = now_ist()
+        if price is None:
+            self.store.update_track_price(track["id"], track["last_price"], at)
+            return
+        alerted = None
+        if price <= track["target_price"] and (track["last_alerted_price"] is None or price < track["last_alerted_price"]):
+            spec = ProductSpec.model_validate_json(track["spec_json"])
+            self.store.queue_alert(track["chat_id"],
+                                   f"📉 *Price drop!* {spec.label()} is now *{inr(price)}* on {r.label} "
+                                   f"(your target {inr(track['target_price'])}).\nChecked {at[11:16]} IST.\n"
+                                   f"Buy here → {track['product_url']}\nConfirm the price on the page before buying.")
+            alerted = price
+        self.store.update_track_price(track["id"], price, at, alerted)
+
+    async def sync_monitor_webhooks(self) -> None:
+        """After the quick-tunnel address changes, point every monitor at the new webhook URL."""
+        for t in self.store.active_tracks():
+            if t.get("monitor_id"):
+                try:
+                    await self.tf.update_monitor_webhook(t["monitor_id"], self.webhook_url())
+                except TinyFishError as e:
+                    log.warning("webhook update for monitor failed: %s", e)
+
+    # ---- alerts -------------------------------------------------------------------------------------
+    def pending_alerts(self, mark_delivered: bool) -> list[dict]:
+        rows = self.store.lease_alerts()
+        if mark_delivered:
+            self.store.ack_alerts([r["id"] for r in rows])
+        return rows
