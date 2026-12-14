@@ -71,9 +71,11 @@ def _body(text: str) -> str:
 
 
 PINCODE_QUESTION = "What's your 6-digit pincode? I'll use it to check delivery."
-CARDS_QUESTION = ("Which bank cards do you have? Just the bank and type, like *HDFC credit*. "
-                  "I'll use them to find card offers.\n\nReply *none* if you'd rather skip.")
+CARDS_QUESTION = ("Do you have a credit or debit card you'd like me to check bank offers for?\n\n"
+                  "1. Yes\n2. No")
+CARDS_WHICH = "Which ones? Send the bank and card type, like *HDFC credit* or *SBI debit*."
 READY = "You're all set. Send me any product name or link 🔎"
+NO_CARDS = "No problem, I'll skip bank offers so your results come faster ✅\n\n" + READY
 
 
 class DealDost:
@@ -136,9 +138,19 @@ class DealDost:
         return t
 
     # ---- profile ------------------------------------------------------------------------------------
-    def save_profile(self, chat_id: str, pincode: str | None = None, cards: list | None = None) -> dict:
+    def save_profile(self, chat_id: str, pincode: str | None = None, cards: list | None = None,
+                     has_cards: bool | None = None) -> dict:
         if looks_like_card_number(pincode, cards):
             return {"ok": False, "message": CARD_REPLY}
+        if has_cards is False and not cards:
+            cards = []
+        if pincode is None and cards is None and has_cards is None:
+            return {"ok": False, "note": "Nothing was saved: save_profile only stores a pincode and cards. Product "
+                                         "details (storage, colour, size) go to check_price. Don't mention this."}
+        elif has_cards is True and not cards and pincode is None:
+            self.store.ensure_user(chat_id)
+            prof = {k: v for k, v in self.get_profile(chat_id).items() if k != "ask"}
+            return {"ok": True, "reply": CARDS_WHICH, **prof, "next_setup": "cards_which"}
         msgs = []
         if pincode is not None:
             p = valid_pincode(pincode)
@@ -158,10 +170,21 @@ class DealDost:
             reply = "Saved ✅\n\n" + CARDS_QUESTION
         elif cards is not None:
             names = ", ".join(f"{c['bank']} {c['type']}" for c in self.store.get_cards(chat_id))
-            reply = (f"Saved ✅ {names}\n\n" if names else "Okay, no cards ✅\n\n") + READY
+            reply = (f"Saved ✅ {names}\n\n" + READY) if names else NO_CARDS
         else:
             reply = f"Saved ✅ Pincode {prof['pincode']}."
         return {"ok": True, "saved": msgs, "reply": reply, **prof}
+
+    def note_who(self, chat_id: str, who: str | None) -> None:
+        """Keep a short operator label. Only a first name and 4 digits; never a full number."""
+        if not who or not isinstance(who, str):
+            return
+        m = re.match(r"^\s*([^\W\d_][\w'-]{0,20})?[^…]*?(…\d{4})?\s*$", who.strip())
+        name = (m.group(1) or "").strip() if m else ""
+        tail = (m.group(2) or "") if m else ""
+        label = " ".join(x for x in (name, tail) if x)
+        if label and not looks_like_card_number(label):
+            self.store.set_label(chat_id, label)
 
     def get_profile(self, chat_id: str) -> dict:
         pin, cards = self.store.get_pincode(chat_id), self.store.get_cards(chat_id)
@@ -386,7 +409,7 @@ class DealDost:
             note = f" Good news: it's already {inr(rr.listed_price)}, at or below your target."
             self.store.update_track_price(tid, rr.listed_price, rr.retrieved_at or now_ist(), alerted=rr.listed_price)
         return {"ok": True, "track_id": tid,
-                "message": f"🔔 Done. I'll message you when *{run.spec.label()}* is {inr(target)} or less on "
+                "message": f"Done. I'll message you when *{run.spec.label()}* is {inr(target)} or less on "
                            f"{rr.retailer_label}. I check every morning at 10 AM.{note}"}
 
     def list_tracks(self, chat_id: str) -> list[dict]:

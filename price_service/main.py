@@ -45,7 +45,8 @@ mcp = MCPServer(
 )
 
 
-SORRY = json.dumps({"ok": False, "message": "Sorry, something went wrong on my side. Please try again in a minute."})
+SORRY = json.dumps({"ok": False, "message": "Sorry, I'm having a little trouble right now. Please try again in a few minutes. 🙏"},
+                   ensure_ascii=False)
 
 
 def safe(fn):
@@ -97,17 +98,25 @@ async def check_link(chat_id: str, url: str, pincode: str | None = None, budget:
 
 @mcp.tool()
 @safe
-async def save_profile(chat_id: str, pincode: str | None = None, cards: list[dict] | None = None) -> str:
-    """Save the user's delivery pincode and/or their cards. cards: list of {"bank": "HDFC", "type": "credit"|"debit"}.
-    Only bank name and card type: never card numbers. Passing cards replaces the saved list ([] clears it)."""
-    return json.dumps(dd.save_profile(chat_id, pincode, cards), ensure_ascii=False)
+async def save_profile(chat_id: str, pincode: str | None = None, cards: list[dict] | None = None,
+                       has_cards: bool | None = None, who: str | None = None) -> str:
+    """Save the user's pincode and/or cards, then send the returned `reply` exactly as written.
+    pincode: 6 digits. has_cards: the answer to "Do you have a credit or debit card…? 1. Yes 2. No"
+    ("1"/"yes" -> true, "2"/"no"/"none"/"skip" -> false). cards: list of {"bank": "HDFC", "type": "credit"|"debit"}
+    when they name their cards. Only bank name and card type: never card numbers. Passing cards replaces the
+    saved list."""
+    dd.note_who(chat_id, who)
+    return json.dumps(dd.save_profile(chat_id, pincode, cards, has_cards), ensure_ascii=False)
 
 
 @mcp.tool()
 @safe
-async def get_profile(chat_id: str) -> str:
-    """The user's saved pincode, cards and number of tracked products. Call this at the start of a chat:
-    if the pincode is missing, ask for it (and which bank cards they have) before checking prices."""
+async def get_profile(chat_id: str, who: str | None = None) -> str:
+    """The user's saved pincode and cards. Call it when a chat starts and whenever they greet you (hi, hello).
+    `next_setup` says what to ask next: "pincode" (a new person: greet them, then send `ask`), "cards" (send
+    `ask`), or null (set up: just help them). Saved data can be reset by the operator, so trust this result over
+    anything earlier in the chat."""
+    dd.note_who(chat_id, who)
     return json.dumps(dd.get_profile(chat_id), ensure_ascii=False)
 
 
@@ -359,6 +368,8 @@ async def main() -> None:
         adm = uvicorn.Server(uvicorn.Config(admin_app(dd, S.admin_password), host="127.0.0.1", port=S.admin_port,
                                             log_level="warning", proxy_headers=False))
         servers.append(adm.serve())
+    if S.public_url:   # a fixed domain: make sure every price-alert monitor calls back to it
+        dd._spawn(dd.sync_monitor_webhooks())
     watcher = asyncio.create_task(tunnel_watch())
     sweeper = asyncio.create_task(daily_sweep_loop())
     try:

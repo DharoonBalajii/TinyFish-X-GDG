@@ -229,4 +229,4 @@ async def test_tool_crash_returns_polite_sentence(monkeypatch):
         raise ZeroDivisionError("synthetic")
     monkeypatch.setattr(main.dd, "get_profile", broken)
     out = json.loads(await call("get_profile", chat_id="whatsapp:x"))
-    assert out == {"ok": False, "message": "Sorry, something went wrong on my side. Please try again in a minute."}
+    assert out == {"ok": False, "message": "Sorry, I'm having a little trouble right now. Please try again in a few minutes. 🙏"}

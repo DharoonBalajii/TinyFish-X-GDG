@@ -94,14 +94,39 @@ Listed price, MRP and effective price are always three separate numbers.
   - A second message waits in a queue instead of interrupting a running check.
 - **Problems go to the operator's Discord.** Model failures (from a plugin hook), crashed tools or checks, and TinyFish keys that are refused or out of credit are sent with `hermes send --to discord`, at most one note per problem per 30 minutes.
 
-## Admin page
+## Website, admin dashboard and demo reset
 
-`price_service/admin.py` is a private operator page with four tables: price checks (each store's price or status), price alerts, people, and the TinyFish keys. Each table downloads as CSV or JSON, and each check also downloads on its own.
-- It listens on 127.0.0.1 only, and only when `DEALDOST_ADMIN_PASSWORD` is set. It uses HTTP Basic auth and locks out an address for 15 minutes after 10 wrong passwords.
-- Phone numbers are shortened to their last four digits.
-- It has no scripts and is marked noindex.
-- It is never linked from WhatsApp or the results page.
-- On the VPS, nginx publishes it under an existing hostname (`deploy/nginx/dealmate-admin.conf`, with a per-address request limit).
+**dhelix.site** is served from the VPS by nginx (`deploy/nginx/dhelix.conf`) through the Cloudflare named tunnel. It has four parts:
+- `/` is the landing page from `landing page/` (Vite + React). `sh deploy/deploy_site.sh` builds it with the bot's WhatsApp number and publishes it.
+- `/r/{id}` are the results pages linked from WhatsApp. These links stay the same across restarts, unlike quick-tunnel links.
+- `/hooks/` receives the TinyMonitor price-alert webhooks.
+- `/admin/` is the private dashboard (`price_service/admin.py`).
+
+**The admin dashboard** has tables for price checks, price alerts, people and TinyFish keys, each downloadable as CSV or JSON.
+- People show as their first name and the last four digits of their number. Nothing more is stored to identify them.
+- **Demo reset** gives each person a "Reset" link and a confirm step. It deletes their data exactly like `/forget`, and their next "hi" starts the welcome again, so a demo can repeat with the same phone.
+- Security:
+  - It listens on 127.0.0.1 only, and only when `DEALDOST_ADMIN_PASSWORD` is set.
+  - It uses HTTP Basic auth and locks out an address for 15 minutes after 10 wrong passwords.
+  - Resets need a form token and a same-origin request.
+  - nginx adds a request limit.
+  - It has no scripts, is marked noindex, and is never linked publicly.
+
+## Setup questions
+
+One question per message:
+1. The pincode.
+2. "Do you have a credit or debit card you'd like me to check bank offers for? 1. Yes 2. No".
+3. If the answer is yes: which bank and card type.
+
+A person without cards never triggers the bank-offer agents, so their checks finish sooner.
+
+## Keeping errors out of WhatsApp
+
+1. **Tools:** every tool returns a plain sentence when something breaks, never a traceback.
+2. **Hermes system text:** the locale overlay replaces it.
+3. **The bot's own wording:** the plugin's `transform_llm_output` hook swaps any reply that looks technical (error text, JSON, tool names) for one polite sentence, and sends the original to the operator's Discord.
+4. **Live conversation test:** `scripts/chat_eval.py` plays 12 scripted chats (30 turns) with the real model, `SOUL.md` and tools, against synthetic store data. It fails on technical text and on any change to text a tool asked to be sent word for word. The last run passed 29 of 30 turns and found one bug, now fixed. One run costs about $0.03.
 
 ## Setup
 

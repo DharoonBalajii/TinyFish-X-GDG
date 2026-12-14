@@ -41,6 +41,8 @@ class Store:
         self._lock = threading.Lock()
         self._db.executescript(SCHEMA)
         cols = {r["name"] for r in self._db.execute("PRAGMA table_info(users)")}
+        if "label" not in cols:   # "Name …1234": first name + last 4 phone digits, so the operator can find someone
+            self._db.execute("ALTER TABLE users ADD COLUMN label TEXT")
         if "cards_answered" not in cols:   # 1 once the person answered the cards question (even "none")
             self._db.execute("ALTER TABLE users ADD COLUMN cards_answered INTEGER NOT NULL DEFAULT 0")
 
@@ -55,6 +57,10 @@ class Store:
     # ---- users / profile ----------------------------------------------------------------------------
     def ensure_user(self, chat_id: str) -> None:
         self._x("INSERT OR IGNORE INTO users(chat_id, created_at) VALUES(?, ?)", (chat_id, int(time.time())))
+
+    def set_label(self, chat_id: str, label: str) -> None:
+        self.ensure_user(chat_id)
+        self._x("UPDATE users SET label=? WHERE chat_id=?", (label[:40], chat_id))
 
     def set_pincode(self, chat_id: str, pincode: str | None) -> None:
         self.ensure_user(chat_id)

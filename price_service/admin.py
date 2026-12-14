@@ -41,6 +41,11 @@ th { font-weight: 800; border-top: 0; border-bottom: var(--rule-bar) solid var(-
 td.num { text-align: right; white-space: nowrap; }
 td .cell-links { display: flex; gap: var(--space-xs); flex-wrap: wrap; }
 .st { white-space: nowrap; }
+.notice { border: var(--rule-bar) solid var(--color-ink); background: var(--color-accent-2); padding: var(--space-sm) var(--space-md); font-weight: 800; max-width: none; }
+.confirm { display: grid; gap: var(--space-md); max-width: 40rem; }
+.confirm form { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
+.btn-danger { background: var(--color-error); border-color: var(--color-error); color: var(--color-accent-ink); }
+.btn-danger:hover { background: var(--color-ink); border-color: var(--color-ink); color: var(--color-accent-ink); }
 .st-ok { color: var(--color-success); } .st-bad { color: var(--color-error); } .st-mid { color: var(--color-muted); }
 """
 
@@ -57,6 +62,15 @@ def mask(chat_id: str) -> str:
     return f"{plat.capitalize() or 'User'} …{digits[-4:] or '????'}"
 
 
+def uid(chat_id: str) -> str:
+    return hashlib.sha256(("dealmate:" + chat_id).encode()).hexdigest()[:12]
+
+
+def labels(store) -> dict[str, str]:
+    """chat_id -> what the operator sees: 'Mukil …1835' when known, else the masked id."""
+    return {u["chat_id"]: (u["label"] or mask(u["chat_id"])) for u in store._all("SELECT chat_id, label FROM users")}
+
+
 def _e(x) -> str:
     return escape("" if x is None else str(x))
 
@@ -70,7 +84,7 @@ def _ist(ts: int | None) -> str:
 # ---- data -------------------------------------------------------------------------------------------------
 
 def run_rows(store, limit: int = 300) -> list[dict]:
-    out = []
+    out, who = [], labels(store)
     for row in store._all("SELECT run_id, chat_id, state, json, created_at FROM runs ORDER BY created_at DESC LIMIT ?",
                           (limit,)):
         try:
@@ -81,7 +95,7 @@ def run_rows(store, limit: int = 300) -> list[dict]:
         rec = run.recommendation
         w = by.get(rec.lowest_effective) if rec and rec.lowest_effective else None
         out.append({
-            "run_id": run.run_id, "user": mask(run.chat_id), "started_at": run.started_at, "finished_at": run.finished_at,
+            "run_id": run.run_id, "user": who.get(run.chat_id) or mask(run.chat_id), "started_at": run.started_at, "finished_at": run.finished_at,
             "state": run.state, "product": run.spec.label(),
             "best_store": w.retailer_label if w else None,
             "best_price": (w.effective_price or w.listed_price) if w else None,
@@ -92,13 +106,13 @@ def run_rows(store, limit: int = 300) -> list[dict]:
 
 
 def track_rows(store) -> list[dict]:
-    out = []
+    out, who = [], labels(store)
     for t in store._all("SELECT * FROM tracks ORDER BY id DESC"):
         try:
             label = ProductSpec.model_validate_json(t["spec_json"]).label()
         except Exception:
             label = "?"
-        out.append({"id": t["id"], "user": mask(t["chat_id"]), "product": label, "store": t["retailer"],
+        out.append({"id": t["id"], "user": who.get(t["chat_id"]) or mask(t["chat_id"]), "product": label, "store": t["retailer"],
                     "target": t["target_price"], "last_price": t["last_price"], "last_checked": t["last_checked_at"],
                     "last_alerted_price": t["last_alerted_price"], "active": bool(t["active"]), "url": t["product_url"]})
     return out
@@ -111,10 +125,11 @@ def user_rows(store) -> list[dict]:
     checks = {r["chat_id"]: r["n"] for r in store._all("SELECT chat_id, COUNT(*) n FROM checks GROUP BY chat_id")}
     tracks = {r["chat_id"]: r["n"] for r in store._all(
         "SELECT chat_id, COUNT(*) n FROM tracks WHERE active=1 GROUP BY chat_id")}
-    return [{"user": mask(u["chat_id"]), "joined": _ist(u["created_at"]), "pincode": u["pincode"],
+    return [{"uid": uid(u["chat_id"]), "user": u["label"] or mask(u["chat_id"]), "joined": _ist(u["created_at"]),
+             "pincode": u["pincode"],
              "cards": ", ".join(cards.get(u["chat_id"], [])), "checks": checks.get(u["chat_id"], 0),
              "alerts": tracks.get(u["chat_id"], 0)}
-            for u in store._all("SELECT chat_id, created_at, pincode FROM users ORDER BY created_at DESC")
+            for u in store._all("SELECT chat_id, created_at, pincode, label FROM users ORDER BY created_at DESC")
             if u["chat_id"] != "discord"]
 
 
@@ -136,7 +151,16 @@ def _table(head: list[str], body: list[str], empty: str) -> str:
     return f'<div class="scroll"><table><thead><tr>{ths}</tr></thead><tbody>{"".join(body)}</tbody></table></div>'
 
 
-def render(dd) -> str:
+def page(title: str, body: str) -> str:
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
+            f'content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">'
+            f'<title>{_e(title)}</title><meta name="description" content="Private DealMate operator view.">'
+            f'<style>{ADMIN_CSS}</style></head><body>'
+            f'<header class="bar"><div class="container"><span class="wordmark">DealMate</span>'
+            f'<span class="muted small">admin</span></div></header><main class="container">{body}</main></body></html>')
+
+
+def render(dd, notice: str = "") -> str:
     st = dd.store
     runs, tracks, users = run_rows(st, 100), track_rows(st), user_rows(st)
     day = time.time() - 86400
@@ -170,7 +194,8 @@ def render(dd) -> str:
         for t in tracks[:200]]
     user_body = [
         f'<tr><td>{_e(u["user"])}</td><td>{_e(u["joined"])}</td><td>{_e(u["pincode"] or "n/a")}</td>'
-        f'<td>{_e(u["cards"] or "none")}</td><td class="num">{u["checks"]}</td><td class="num">{u["alerts"]}</td></tr>'
+        f'<td>{_e(u["cards"] or "none")}</td><td class="num">{u["checks"]}</td><td class="num">{u["alerts"]}</td>'
+        f'<td><a href="reset/{_e(u["uid"])}">Reset</a></td></tr>'
         for u in users[:500]]
     key_body = [
         f'<tr><td>key {_e(k.get("key"))}</td><td>{_e(k.get("role"))}</td><td class="num">{_e(k.get("busy"))}</td>'
@@ -183,32 +208,28 @@ def render(dd) -> str:
 
     store_heads = [SHORT[k] for k in SHORT]
     body = (
-        f'<div class="head"><h1>DealMate admin</h1><p class="muted">Private operator view. Phone numbers are shortened '
-        f'to their last four digits. Updated {_e(time.strftime("%d %b %H:%M", time.gmtime(time.time() + 19800)))} IST; '
+        (f'<p class="notice" role="status">{_e(notice)}</p>' if notice else "")
+        + f'<div class="head"><h1>DealMate admin</h1><p class="muted">Private operator view. People show as first name '
+        f'and the last four digits of their number. Updated {_e(time.strftime("%d %b %H:%M", time.gmtime(time.time() + 19800)))} IST; '
         f'reload for the latest.</p></div>'
         f'<div class="stats">{stat_html}</div>'
         + sec("Price checks", "checks", _table(["When", "Product", "User", *store_heads, "Best", "Export"], run_body,
                                                "No checks yet."))
         + sec("Price alerts", "alerts", _table(["Id", "Product", "User", "Store", "Target", "Last price", "Last checked",
                                                 "State"], track_body, "No price alerts yet."))
-        + sec("People", "users", _table(["User", "Joined", "Pincode", "Cards", "Checks", "Alerts"], user_body,
+        + sec("People", "users", _table(["User", "Joined", "Pincode", "Cards", "Checks", "Alerts", "Demo reset"], user_body,
                                         "Nobody has used DealMate yet."))
         + f'<section aria-labelledby="h-keys"><div class="sec-head"><h2 id="h-keys">TinyFish keys</h2></div>'
         + _table(["Key", "State", "Browsers busy", "Last problem"], key_body, "No keys loaded.") + "</section>"
     )
-    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-            f'content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">'
-            f'<title>DealMate admin</title><meta name="description" content="Private DealMate operator view: price checks, alerts and people."><style>{ADMIN_CSS}</style></head><body>'
-            f'<header class="bar"><div class="container"><span class="wordmark">DealMate</span>'
-            f'<span class="muted small">admin</span></div></header>'
-            f'<main class="container">{body}</main></body></html>')
+    return page("DealMate admin", body)
 
 
 # ---- app --------------------------------------------------------------------------------------------------
 
 HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY",
            "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
+           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"}
 
 
 def admin_app(dd, password: str) -> FastAPI:
@@ -242,9 +263,51 @@ def admin_app(dd, password: str) -> FastAPI:
             resp.headers.setdefault(k, v)
         return resp
 
+    csrf = hmac.new(want, b"dealmate-admin-csrf", hashlib.sha256).hexdigest()[:32]
+
+    def find_user(u: str) -> str | None:
+        if not (u.isalnum() and len(u) == 12):
+            return None
+        return next((r["chat_id"] for r in dd.store._all("SELECT chat_id FROM users") if uid(r["chat_id"]) == u), None)
+
     @app.get("/", response_class=HTMLResponse)
-    async def home():
-        return HTMLResponse(render(dd))
+    async def home(done: str = ""):
+        return HTMLResponse(render(dd, "Reset done. That number now starts fresh: their next hi gets the welcome "
+                                       "and the setup questions." if done == "reset" else ""))
+
+    @app.get("/reset/{u}", response_class=HTMLResponse)
+    async def reset_confirm(u: str):
+        chat = find_user(u)
+        if not chat:
+            return HTMLResponse(page("Not found", '<p>That person is not in the list any more. <a href="../">Back</a></p>'),
+                                status_code=404)
+        who = labels(dd.store).get(chat, mask(chat))
+        body = (f'<div class="confirm"><h1>Reset {_e(who)}?</h1>'
+                '<p>This deletes their pincode, cards, price alerts and past checks, exactly like /forget. '
+                'Their next message to the bot starts the welcome and setup again, so you can demo it from the start '
+                'with the same number.</p>'
+                f'<form method="post" action="{_e(u)}"><input type="hidden" name="csrf" value="{csrf}">'
+                '<button class="btn btn-danger" type="submit">Reset this person</button>'
+                '<a class="btn" href="../">Cancel</a></form></div>')
+        return HTMLResponse(page("Reset?", body))
+
+    @app.post("/reset/{u}")
+    async def reset_do(u: str, request: Request):
+        origin = request.headers.get("origin")
+        if origin and origin != "null":
+            from urllib.parse import urlsplit
+            if urlsplit(origin).netloc != request.headers.get("host", ""):
+                return PlainTextResponse("Refused: the request did not come from this page.", status_code=403)
+        body = (await request.body())[:2000].decode("utf-8", "replace")
+        from urllib.parse import parse_qs
+        token = (parse_qs(body).get("csrf") or [""])[0]
+        if not hmac.compare_digest(token, csrf):
+            return PlainTextResponse("Refused: the form expired. Go back and try again.", status_code=403)
+        chat = find_user(u)
+        if not chat:
+            return PlainTextResponse("Not found.", status_code=404)
+        await dd.forget_me(chat)
+        return Response(status_code=303, headers={"Location": "../?done=reset"})
 
     def export(name: str, rows_fn):
         @app.get(f"/{name}.json")
