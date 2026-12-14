@@ -88,29 +88,48 @@ def test_mask_keeps_only_last_four_digits():
     assert mask("whatsapp:919876543210@s.whatsapp.net") == "Whatsapp …3210"
 
 
-def test_admin_needs_password_and_exports_tables():
-    app = admin_app(main.dd, "synthetic-pass")
-    c = TestClient(app)
-    assert c.get("/").status_code == 401
+def test_admin_manage_needs_password_and_exports_tables():
+    c = TestClient(admin_app(main.dd, "synthetic-pass"))
+    assert c.get("/manage/").status_code == 401
     bad = {"Authorization": "Basic " + base64.b64encode(b"admin:wrong").decode()}
-    assert c.get("/", headers=bad).status_code == 401
+    assert c.get("/manage/", headers=bad).status_code == 401
     ok = {"Authorization": "Basic " + base64.b64encode(b"admin:synthetic-pass").decode()}
     main.dd.store.save_run(_run())
-    page = c.get("/", headers=ok)
+    page = c.get("/manage/", headers=ok)
     assert page.status_code == 200 and "Price checks" in page.text and "<script" not in page.text
     assert "919876" not in page.text and "noindex" in page.headers["x-robots-tag"]
     for name in ("checks", "alerts", "users"):
-        assert c.get(f"/{name}.csv", headers=ok).status_code == 200
-        assert isinstance(c.get(f"/{name}.json", headers=ok).json(), list)
-    j = c.get("/run/" + "c" * 32 + ".json", headers=ok).json()
-    assert j["chat_id"].startswith("Whatsapp …")
-    assert c.get("/run/../../etc.json", headers=ok).status_code == 404
+        assert c.get(f"/manage/{name}.csv", headers=ok).status_code == 200
+        assert isinstance(c.get(f"/manage/{name}.json", headers=ok).json(), list)
+    assert c.get("/manage/run/" + "c" * 32 + ".json", headers=ok).status_code == 200
+    assert c.get("/manage/run/../../etc.json", headers=ok).status_code == 404
+
+
+def test_open_view_for_judges_shows_data_but_nothing_personal():
+    c = TestClient(admin_app(main.dd, "synthetic-pass"))
+    chat = "whatsapp:judgecheck@lid"
+    main.dd.store.set_pincode(chat, "641001")
+    main.dd.store.set_label(chat, "Secretname …4321")
+    main.dd.store.set_cards(chat, [{"bank": "Kotak", "type": "credit"}])
+    run = _run(pincode="641001", cards=[Card(bank="Kotak", type="credit")])
+    run.chat_id = chat
+    main.dd.store.save_run(run)
+    page = c.get("/")                                     # no password
+    assert page.status_code == 200 and "Price checks" in page.text and "Person " in page.text
+    texts = [page.text] + [c.get(f"/{n}.{ext}").text for n in ("checks", "alerts", "users") for ext in ("csv", "json")]
+    texts.append(c.get("/run/" + run.run_id + ".json").text)
+    for t in texts:
+        for secret in ("641001", "Secretname", "4321", "Kotak", "judgecheck"):
+            assert secret not in t, secret
+    assert "Reset" not in page.text and "reset/" not in page.text
+    assert c.post("/").status_code == 405                  # read only
+    assert c.get("/manage/").status_code == 401            # the operator view still needs the password
 
 
 def test_admin_locks_out_after_many_wrong_passwords():
     c = TestClient(admin_app(main.dd, "synthetic-pass"))
     bad = {"Authorization": "Basic " + base64.b64encode(b"admin:nope").decode()}
-    codes = [c.get("/", headers=bad).status_code for _ in range(12)]
+    codes = [c.get("/manage/", headers=bad).status_code for _ in range(12)]
     assert codes[-1] == 429
 
 
@@ -220,21 +239,21 @@ def test_admin_reset_flow():
     chat = "whatsapp:resetme"
     main.dd.store.set_pincode(chat, "600001")
     main.dd.store.set_label(chat, "Demo …0001")
-    page = c.get("/", headers=ok).text
+    page = c.get("/manage/", headers=ok).text
     assert "Demo …0001" in page and f'href="reset/{uid(chat)}"' in page
-    confirm = c.get(f"/reset/{uid(chat)}", headers=ok)
+    confirm = c.get(f"/manage/reset/{uid(chat)}", headers=ok)
     assert confirm.status_code == 200 and "Reset Demo …0001?" in confirm.text
     token = _re.search(r'name="csrf" value="([0-9a-f]+)"', confirm.text).group(1)
-    assert c.post(f"/reset/{uid(chat)}", headers=ok, data={"csrf": "wrong"}).status_code == 403
+    assert c.post(f"/manage/reset/{uid(chat)}", headers=ok, data={"csrf": "wrong"}).status_code == 403
     evil = {**ok, "Origin": "https://evil.test"}
-    assert c.post(f"/reset/{uid(chat)}", headers=evil, data={"csrf": token}).status_code == 403
-    assert c.post(f"/reset/{uid(chat)}", data={"csrf": token}).status_code == 401          # password still needed
-    r = c.post(f"/reset/{uid(chat)}", headers=ok, data={"csrf": token}, follow_redirects=False)
+    assert c.post(f"/manage/reset/{uid(chat)}", headers=evil, data={"csrf": token}).status_code == 403
+    assert c.post(f"/manage/reset/{uid(chat)}", data={"csrf": token}).status_code == 401          # password still needed
+    r = c.post(f"/manage/reset/{uid(chat)}", headers=ok, data={"csrf": token}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "../?done=reset"
     assert main.dd.store.get_pincode(chat) is None
-    assert "Reset done" in c.get("/?done=reset", headers=ok).text
-    assert c.get("/reset/zzzzzzzzzzzz", headers=ok).status_code == 404
-    assert c.get("/reset/../../x", headers=ok).status_code == 404
+    assert "Reset done" in c.get("/manage/?done=reset", headers=ok).text
+    assert c.get("/manage/reset/zzzzzzzzzzzz", headers=ok).status_code == 404
+    assert c.get("/manage/reset/../../x", headers=ok).status_code == 404
 
 
 async def test_after_reset_the_person_is_new_again():

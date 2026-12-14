@@ -1,7 +1,8 @@
 """Operator admin page: every check, price alert and user, with CSV and JSON exports.
 
-Private: listens on 127.0.0.1 only and asks for a password (HTTP Basic). On the VPS, nginx publishes it at
-https://api.dhelix.site/dealmate-admin/ with a request limit. It is never linked from WhatsApp or the results page.
+Listens on 127.0.0.1 only; nginx publishes it at https://dhelix.site/admin/ with a request limit.
+- /          read-only and anonymised (people are "Person 1, 2…", pincodes and cards hidden): for judges.
+- /manage/   the operator view with names, pincodes, cards and the demo Reset; needs the password (HTTP Basic).
 All links are relative, so the page works under any path prefix. No scripts.
 """
 
@@ -66,9 +67,12 @@ def uid(chat_id: str) -> str:
     return hashlib.sha256(("dealmate:" + chat_id).encode()).hexdigest()[:12]
 
 
-def labels(store) -> dict[str, str]:
-    """chat_id -> what the operator sees: 'Mukil …1835' when known, else the masked id."""
-    return {u["chat_id"]: (u["label"] or mask(u["chat_id"])) for u in store._all("SELECT chat_id, label FROM users")}
+def labels(store, public: bool = False) -> dict[str, str]:
+    """chat_id -> what the page shows. Operator: 'Mukil …1835'. Public view: 'Person 3' (order of joining)."""
+    rows = store._all("SELECT chat_id, label FROM users WHERE chat_id != 'discord' ORDER BY created_at, rowid")
+    if public:
+        return {u["chat_id"]: f"Person {i}" for i, u in enumerate(rows, 1)}
+    return {u["chat_id"]: (u["label"] or mask(u["chat_id"])) for u in rows}
 
 
 def _e(x) -> str:
@@ -83,8 +87,8 @@ def _ist(ts: int | None) -> str:
 
 # ---- data -------------------------------------------------------------------------------------------------
 
-def run_rows(store, limit: int = 300) -> list[dict]:
-    out, who = [], labels(store)
+def run_rows(store, limit: int = 300, public: bool = False) -> list[dict]:
+    out, who = [], labels(store, public)
     for row in store._all("SELECT run_id, chat_id, state, json, created_at FROM runs ORDER BY created_at DESC LIMIT ?",
                           (limit,)):
         try:
@@ -95,7 +99,7 @@ def run_rows(store, limit: int = 300) -> list[dict]:
         rec = run.recommendation
         w = by.get(rec.lowest_effective) if rec and rec.lowest_effective else None
         out.append({
-            "run_id": run.run_id, "user": who.get(run.chat_id) or mask(run.chat_id), "started_at": run.started_at, "finished_at": run.finished_at,
+            "run_id": run.run_id, "user": who.get(run.chat_id) or ("Person" if public else mask(run.chat_id)), "started_at": run.started_at, "finished_at": run.finished_at,
             "state": run.state, "product": run.spec.label(),
             "best_store": w.retailer_label if w else None,
             "best_price": (w.effective_price or w.listed_price) if w else None,
@@ -105,32 +109,43 @@ def run_rows(store, limit: int = 300) -> list[dict]:
     return out
 
 
-def track_rows(store) -> list[dict]:
-    out, who = [], labels(store)
+def track_rows(store, public: bool = False) -> list[dict]:
+    out, who = [], labels(store, public)
     for t in store._all("SELECT * FROM tracks ORDER BY id DESC"):
         try:
             label = ProductSpec.model_validate_json(t["spec_json"]).label()
         except Exception:
             label = "?"
-        out.append({"id": t["id"], "user": who.get(t["chat_id"]) or mask(t["chat_id"]), "product": label, "store": t["retailer"],
+        out.append({"id": t["id"], "user": who.get(t["chat_id"]) or ("Person" if public else mask(t["chat_id"])), "product": label, "store": t["retailer"],
                     "target": t["target_price"], "last_price": t["last_price"], "last_checked": t["last_checked_at"],
                     "last_alerted_price": t["last_alerted_price"], "active": bool(t["active"]), "url": t["product_url"]})
     return out
 
 
-def user_rows(store) -> list[dict]:
+def user_rows(store, public: bool = False) -> list[dict]:
     cards = defaultdict(list)
     for c in store._all("SELECT chat_id, bank, type FROM cards"):
         cards[c["chat_id"]].append(f"{c['bank']} {c['type']}")
     checks = {r["chat_id"]: r["n"] for r in store._all("SELECT chat_id, COUNT(*) n FROM checks GROUP BY chat_id")}
     tracks = {r["chat_id"]: r["n"] for r in store._all(
         "SELECT chat_id, COUNT(*) n FROM tracks WHERE active=1 GROUP BY chat_id")}
-    return [{"uid": uid(u["chat_id"]), "user": u["label"] or mask(u["chat_id"]), "joined": _ist(u["created_at"]),
-             "pincode": u["pincode"],
-             "cards": ", ".join(cards.get(u["chat_id"], [])), "checks": checks.get(u["chat_id"], 0),
-             "alerts": tracks.get(u["chat_id"], 0)}
-            for u in store._all("SELECT chat_id, created_at, pincode, label FROM users ORDER BY created_at DESC")
-            if u["chat_id"] != "discord"]
+    who = labels(store, public)
+    rows = []
+    for u in store._all("SELECT chat_id, created_at, pincode, label FROM users ORDER BY created_at DESC"):
+        if u["chat_id"] == "discord":
+            continue
+        mine = cards.get(u["chat_id"], [])
+        rows.append({
+            "uid": None if public else uid(u["chat_id"]), "user": who.get(u["chat_id"], "Person"),
+            "joined": _ist(u["created_at"]),
+            # public view: whether they set things up, never the values
+            "pincode": ("saved" if u["pincode"] else None) if public else u["pincode"],
+            "cards": (f"{len(mine)} saved" if mine else "") if public else ", ".join(mine),
+            "checks": checks.get(u["chat_id"], 0), "alerts": tracks.get(u["chat_id"], 0)})
+    if public:
+        for r in rows:
+            r.pop("uid")
+    return rows
 
 
 def _csv(rows: list[dict]) -> str:
@@ -160,9 +175,9 @@ def page(title: str, body: str) -> str:
             f'<span class="muted small">admin</span></div></header><main class="container">{body}</main></body></html>')
 
 
-def render(dd, notice: str = "") -> str:
+def render(dd, notice: str = "", public: bool = False) -> str:
     st = dd.store
-    runs, tracks, users = run_rows(st, 100), track_rows(st), user_rows(st)
+    runs, tracks, users = run_rows(st, 100, public), track_rows(st, public), user_rows(st, public)
     day = time.time() - 86400
     checks_today = st._all("SELECT COUNT(*) n FROM checks WHERE ts>=?", (int(day),))[0]["n"]
     queued = st._all("SELECT COUNT(*) n FROM alerts WHERE delivered_at IS NULL")[0]["n"]
@@ -195,7 +210,7 @@ def render(dd, notice: str = "") -> str:
     user_body = [
         f'<tr><td>{_e(u["user"])}</td><td>{_e(u["joined"])}</td><td>{_e(u["pincode"] or "n/a")}</td>'
         f'<td>{_e(u["cards"] or "none")}</td><td class="num">{u["checks"]}</td><td class="num">{u["alerts"]}</td>'
-        f'<td><a href="reset/{_e(u["uid"])}">Reset</a></td></tr>'
+        + ("" if public else f'<td><a href="reset/{_e(u["uid"])}">Reset</a></td>') + '</tr>'
         for u in users[:500]]
     key_body = [
         f'<tr><td>key {_e(k.get("key"))}</td><td>{_e(k.get("role"))}</td><td class="num">{_e(k.get("busy"))}</td>'
@@ -209,15 +224,18 @@ def render(dd, notice: str = "") -> str:
     store_heads = [SHORT[k] for k in SHORT]
     body = (
         (f'<p class="notice" role="status">{_e(notice)}</p>' if notice else "")
-        + f'<div class="head"><h1>DealMate admin</h1><p class="muted">Private operator view. People show as first name '
-        f'and the last four digits of their number. Updated {_e(time.strftime("%d %b %H:%M", time.gmtime(time.time() + 19800)))} IST; '
+        + (f'<div class="head"><h1>DealMate dashboard</h1><p class="muted">Live data from the DealMate WhatsApp bot. '
+           f'People are shown as Person 1, 2, 3; pincodes and cards are hidden. Updated' if public else
+           f'<div class="head"><h1>DealMate admin</h1><p class="muted">Operator view. People show as first name '
+           f'and the last four digits of their number. Updated')
+        + f' {_e(time.strftime("%d %b %H:%M", time.gmtime(time.time() + 19800)))} IST; '
         f'reload for the latest.</p></div>'
         f'<div class="stats">{stat_html}</div>'
         + sec("Price checks", "checks", _table(["When", "Product", "User", *store_heads, "Best", "Export"], run_body,
                                                "No checks yet."))
         + sec("Price alerts", "alerts", _table(["Id", "Product", "User", "Store", "Target", "Last price", "Last checked",
                                                 "State"], track_body, "No price alerts yet."))
-        + sec("People", "users", _table(["User", "Joined", "Pincode", "Cards", "Checks", "Alerts", "Demo reset"], user_body,
+        + sec("People", "users", _table(["User", "Joined", "Pincode", "Cards", "Checks", "Alerts"] + ([] if public else ["Demo reset"]), user_body,
                                         "Nobody has used DealMate yet."))
         + f'<section aria-labelledby="h-keys"><div class="sec-head"><h2 id="h-keys">TinyFish keys</h2></div>'
         + _table(["Key", "State", "Browsers busy", "Last problem"], key_body, "No keys loaded.") + "</section>"
@@ -239,25 +257,29 @@ def admin_app(dd, password: str) -> FastAPI:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
-        now = time.time()
-        fails[ip] = [t for t in fails[ip] if now - t < 900]
-        if len(fails[ip]) >= 10:
-            return PlainTextResponse("Too many wrong passwords. Try again in 15 minutes.", status_code=429,
-                                     headers=HEADERS)
-        ok = False
-        auth = request.headers.get("authorization", "")
-        if password and auth.lower().startswith("basic "):
-            try:
-                got = base64.b64decode(auth[6:], validate=True).decode()
-                ok = hmac.compare_digest(hashlib.sha256(got.encode()).digest(), want)
-            except Exception:
-                ok = False
-        if not ok:
-            if auth:
-                fails[ip].append(now)
-            return Response("Password needed.", status_code=401,
-                            headers={**HEADERS, "WWW-Authenticate": 'Basic realm="DealMate admin", charset="UTF-8"'})
+        """The read-only view (anonymised) is open; everything under /manage needs the password."""
+        if request.url.path.startswith("/manage"):
+            ip = request.headers.get("x-real-ip") or (request.client.host if request.client else "?")
+            now = time.time()
+            fails[ip] = [t for t in fails[ip] if now - t < 900]
+            if len(fails[ip]) >= 10:
+                return PlainTextResponse("Too many wrong passwords. Try again in 15 minutes.", status_code=429,
+                                         headers=HEADERS)
+            ok = False
+            auth = request.headers.get("authorization", "")
+            if password and auth.lower().startswith("basic "):
+                try:
+                    got = base64.b64decode(auth[6:], validate=True).decode()
+                    ok = hmac.compare_digest(hashlib.sha256(got.encode()).digest(), want)
+                except Exception:
+                    ok = False
+            if not ok:
+                if auth:
+                    fails[ip].append(now)
+                return Response("Password needed.", status_code=401,
+                                headers={**HEADERS, "WWW-Authenticate": 'Basic realm="DealMate admin", charset="UTF-8"'})
+        elif request.method != "GET":
+            return PlainTextResponse("Read only.", status_code=405, headers=HEADERS)
         resp = await call_next(request)
         for k, v in HEADERS.items():
             resp.headers.setdefault(k, v)
@@ -270,12 +292,63 @@ def admin_app(dd, password: str) -> FastAPI:
             return None
         return next((r["chat_id"] for r in dd.store._all("SELECT chat_id FROM users") if uid(r["chat_id"]) == u), None)
 
-    @app.get("/", response_class=HTMLResponse)
-    async def home(done: str = ""):
-        return HTMLResponse(render(dd, "Reset done. That number now starts fresh: their next hi gets the welcome "
-                                       "and the setup questions." if done == "reset" else ""))
+    def _run(run_id: str) -> PriceCheckRun | None:
+        if not run_id.isalnum() or len(run_id) > 64:
+            return None
+        raw = dd.store.get_run_json(run_id)
+        return PriceCheckRun.model_validate_json(raw) if raw else None
 
-    @app.get("/reset/{u}", response_class=HTMLResponse)
+    def views(prefix: str, public: bool) -> None:
+        @app.get(prefix + "/", response_class=HTMLResponse)
+        async def home(done: str = ""):
+            note = ("Reset done. That number now starts fresh: their next hi gets the welcome and the setup "
+                    "questions." if done == "reset" and not public else "")
+            return HTMLResponse(render(dd, note, public=public))
+
+        for name, fn in (("checks", lambda: run_rows(dd.store, 5000, public)),
+                         ("alerts", lambda: track_rows(dd.store, public)),
+                         ("users", lambda: user_rows(dd.store, public))):
+            def make(name=name, fn=fn):
+                @app.get(f"{prefix}/{name}.json")
+                async def as_json():
+                    return JSONResponse(fn(), headers={"Content-Disposition": f'attachment; filename="dealmate-{name}.json"'})
+
+                @app.get(f"{prefix}/{name}.csv")
+                async def as_csv():
+                    return PlainTextResponse(_csv(fn()), media_type="text/csv",
+                                             headers={"Content-Disposition": f'attachment; filename="dealmate-{name}.csv"'})
+            make()
+
+        @app.get(prefix + "/run/{run_id}.json")
+        async def run_json(run_id: str):
+            run = _run(run_id)
+            if not run:
+                return PlainTextResponse("Not found.", status_code=404)
+            d = json.loads(run.model_dump_json())
+            if public:
+                d["chat_id"] = labels(dd.store, True).get(run.chat_id, "Person")
+                d.pop("pincode", None)
+                d.pop("cards", None)
+            else:
+                d["chat_id"] = labels(dd.store).get(run.chat_id, mask(run.chat_id))
+            return JSONResponse(d, headers={"Content-Disposition": f'attachment; filename="dealmate-{run_id}.json"'})
+
+        @app.get(prefix + "/run/{run_id}.csv")
+        async def run_csv(run_id: str):
+            run = _run(run_id)
+            if not run:
+                return PlainTextResponse("Not found.", status_code=404)
+            return PlainTextResponse(to_csv(run), media_type="text/csv",
+                                     headers={"Content-Disposition": f'attachment; filename="dealmate-{run_id}.csv"'})
+
+    @app.get("/manage")
+    async def manage_slash():
+        return Response(status_code=308, headers={"Location": "manage/"})
+
+    views("", public=True)
+    views("/manage", public=False)
+
+    @app.get("/manage/reset/{u}", response_class=HTMLResponse)
     async def reset_confirm(u: str):
         chat = find_user(u)
         if not chat:
@@ -291,7 +364,7 @@ def admin_app(dd, password: str) -> FastAPI:
                 '<a class="btn" href="../">Cancel</a></form></div>')
         return HTMLResponse(page("Reset?", body))
 
-    @app.post("/reset/{u}")
+    @app.post("/manage/reset/{u}")
     async def reset_do(u: str, request: Request):
         origin = request.headers.get("origin")
         if origin and origin != "null":
@@ -308,42 +381,5 @@ def admin_app(dd, password: str) -> FastAPI:
             return PlainTextResponse("Not found.", status_code=404)
         await dd.forget_me(chat)
         return Response(status_code=303, headers={"Location": "../?done=reset"})
-
-    def export(name: str, rows_fn):
-        @app.get(f"/{name}.json")
-        async def as_json():
-            return JSONResponse(rows_fn(), headers={"Content-Disposition": f'attachment; filename="dealmate-{name}.json"'})
-
-        @app.get(f"/{name}.csv")
-        async def as_csv():
-            return PlainTextResponse(_csv(rows_fn()), media_type="text/csv",
-                                     headers={"Content-Disposition": f'attachment; filename="dealmate-{name}.csv"'})
-
-    export("checks", lambda: run_rows(dd.store, 5000))
-    export("alerts", lambda: track_rows(dd.store))
-    export("users", lambda: user_rows(dd.store))
-
-    def _run(run_id: str) -> PriceCheckRun | None:
-        if not run_id.isalnum() or len(run_id) > 64:
-            return None
-        raw = dd.store.get_run_json(run_id)
-        return PriceCheckRun.model_validate_json(raw) if raw else None
-
-    @app.get("/run/{run_id}.json")
-    async def run_json(run_id: str):
-        run = _run(run_id)
-        if not run:
-            return PlainTextResponse("Not found.", status_code=404)
-        d = json.loads(run.model_dump_json())
-        d["chat_id"] = mask(run.chat_id)
-        return JSONResponse(d, headers={"Content-Disposition": f'attachment; filename="dealmate-{run_id}.json"'})
-
-    @app.get("/run/{run_id}.csv")
-    async def run_csv(run_id: str):
-        run = _run(run_id)
-        if not run:
-            return PlainTextResponse("Not found.", status_code=404)
-        return PlainTextResponse(to_csv(run), media_type="text/csv",
-                                 headers={"Content-Disposition": f'attachment; filename="dealmate-{run_id}.csv"'})
 
     return app

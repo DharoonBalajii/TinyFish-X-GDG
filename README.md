@@ -100,17 +100,26 @@ Listed price, MRP and effective price are always three separate numbers.
 - `/` is the landing page from `landing page/` (Vite + React). `sh deploy/deploy_site.sh` builds it with the bot's WhatsApp number and publishes it.
 - `/r/{id}` are the results pages linked from WhatsApp. These links stay the same across restarts, unlike quick-tunnel links.
 - `/hooks/` receives the TinyMonitor price-alert webhooks.
-- `/admin/` is the private dashboard (`price_service/admin.py`).
+- `/admin/` is the open, read-only dashboard for judges (`price_service/admin.py`). `/admin/manage/` is the password-protected operator view.
 
-**The admin dashboard** has tables for price checks, price alerts, people and TinyFish keys, each downloadable as CSV or JSON.
-- People show as their first name and the last four digits of their number. Nothing more is stored to identify them.
-- **Demo reset** gives each person a "Reset" link and a confirm step. It deletes their data exactly like `/forget`, and their next "hi" starts the welcome again, so a demo can repeat with the same phone.
-- Security:
-  - It listens on 127.0.0.1 only, and only when `DEALDOST_ADMIN_PASSWORD` is set.
-  - It uses HTTP Basic auth and locks out an address for 15 minutes after 10 wrong passwords.
-  - Resets need a form token and a same-origin request.
-  - nginx adds a request limit.
-  - It has no scripts, is marked noindex, and is never linked publicly.
+**The dashboard** has tables for price checks, price alerts, people and TinyFish keys, each downloadable as CSV or JSON. It comes in two views:
+
+- **`/admin/`** needs no login, so judges can open it.
+  - It is read-only (anything but GET is refused).
+  - People show as "Person 1, 2, 3…".
+  - Pincodes and cards show only as "saved", never their values.
+  - It has no reset buttons.
+- **`/admin/manage/`** needs the password (HTTP Basic).
+  - It shows people as first name plus the last four digits of their number.
+  - It shows pincodes and card bank/type.
+  - **Demo reset:** each person has a "Reset" link with a confirm step. It deletes their data exactly like `/forget`, and their next "hi" starts the welcome again, so a demo can repeat with the same phone.
+
+Security:
+- The dashboard listens on 127.0.0.1 only, and only runs when `DEALDOST_ADMIN_PASSWORD` is set.
+- Wrong passwords lock an address out for 15 minutes after 10 tries.
+- Resets need a form token and a same-origin request.
+- nginx adds a request limit.
+- The pages have no scripts and are marked noindex.
 
 ## Setup questions
 
