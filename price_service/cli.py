@@ -37,7 +37,7 @@ async def main() -> int:
         return 3
     cards = [Card(bank=c.split(":")[0], type=c.split(":")[1]) for c in args.card]
     s = settings()
-    tf = TinyFish(s.tinyfish_api_key)
+    tf = TinyFish(s.tinyfish_api_keys, active=s.tinyfish_active)
     store = Store(args.db or s.db_path)
     pipe = Pipeline(tf, store, agent_slots=s.agent_slots, agent_deadline=s.agent_deadline, use_agent=not args.no_agent)
 

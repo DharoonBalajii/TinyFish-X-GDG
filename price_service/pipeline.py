@@ -230,11 +230,11 @@ class Pipeline:
             if not final:
                 out.reason = "Bank offers: TinyFish agent still reading."
             elif blocked:
-                out.reason = f"Bank offers not read: {r.label} showed the browser a CAPTCHA (reported, not bypassed)."
+                out.reason = "Bank offers not read: CAPTCHA shown (reported, not bypassed)."
             elif agent and agent.status == "TIMEOUT":
-                out.reason = f"Bank offers not read: the page took longer than {int(self.agent_deadline)} s."
+                out.reason = f"Bank offers timed out ({int(self.agent_deadline)} s)."
             elif agent and agent.status == "SKIPPED":
-                out.reason = "Bank offers not read: all TinyFish browsers were busy."
+                out.reason = "Bank offers skipped: TinyFish browsers busy."
             elif not agent:
                 out.reason = "Bank offers not read (agent off)."
             else:
@@ -365,6 +365,8 @@ class Pipeline:
         for rr in run.results:   # cards differ per user, so offers are applied after the shared cache
             if rr.status in ("ok", "low_confidence") and rr.listed_price:
                 rr.effective_price, rr.basis, rr.effective_label = apply_offers(rr.offers, rr.listed_price, cards)
+                if not rr.offers_read:
+                    rr.basis = f"{inr(rr.listed_price)} listed; bank offers not read"
         run.recommendation = rank(run)
 
     async def verify(self, run: PriceCheckRun) -> None:

@@ -24,11 +24,11 @@ from .format import to_csv
 from .models import PriceCheckRun
 from .security import setup_logging
 from .service import DealDost
-from .web import RESULT_HTML
+from .web import render_fragment, render_page
 
 log = logging.getLogger("dealdost.main")
 S = settings()
-setup_logging([S.tinyfish_api_key, S.mcp_secret, S.webhook_token])
+setup_logging([*S.tinyfish_api_keys, S.mcp_secret, S.webhook_token])
 dd = DealDost(S)
 
 # ---- MCP tools (Hermes) -------------------------------------------------------------------------------
@@ -190,12 +190,35 @@ async def healthz():
     return {"ok": True}
 
 
+def _stages(run_id: str) -> dict[str, str]:
+    st: dict[str, str] = {}
+    for ev in dd.events.events.get(run_id, []):
+        if ev.get("type") == "retailer":
+            st[ev["retailer"]] = ev.get("stage", "")
+        elif ev.get("type") == "result":
+            st.pop(ev.get("retailer"), None)
+    return st
+
+
+CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+       "img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
 @web.get("/r/{run_id}", response_class=HTMLResponse)
 async def result_page(run_id: str):
-    _run_or_404(run_id)
-    return HTMLResponse(RESULT_HTML.replace("__RUN_ID__", run_id), headers={
-        **SEC_HEADERS, "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; "
-        "style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'"})
+    try:
+        run = PriceCheckRun.model_validate_json(_run_or_404(run_id))
+        status = 200
+    except HTTPException:
+        run, status = None, 404
+    return HTMLResponse(render_page(run, run_id if run else "", _stages(run_id) if run else {}), status_code=status,
+                        headers={**SEC_HEADERS, "Content-Security-Policy": CSP, "Cache-Control": "no-store"})
+
+
+@web.get("/r/{run_id}/fragment", response_class=HTMLResponse)
+async def result_fragment(run_id: str):
+    run = PriceCheckRun.model_validate_json(_run_or_404(run_id))
+    return HTMLResponse(render_fragment(run, _stages(run_id)), headers={**SEC_HEADERS, "Cache-Control": "no-store"})
 
 
 @web.get("/r/{run_id}.json")

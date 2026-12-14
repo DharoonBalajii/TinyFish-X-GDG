@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass(frozen=True)
 class Settings:
-    tinyfish_api_key: str
+    tinyfish_api_keys: list[str]
+    tinyfish_active: int
     mcp_secret: str
     webhook_token: str
     public_url: str                 # fixed public base URL, or "" to discover the quick tunnel
@@ -35,14 +36,18 @@ class Settings:
 def settings() -> Settings:
     load_dotenv(ROOT / ".env")
     e = os.environ.get
-    key = e("TINYFISH_API_KEY", "")
-    if not key:
-        raise SystemExit("TINYFISH_API_KEY is not set (see .env.example).")
+    keys = [k.strip() for k in e("TINYFISH_API_KEYS", "").split(",") if k.strip()]
+    if not keys and e("TINYFISH_API_KEY", "").strip():
+        keys = [e("TINYFISH_API_KEY", "").strip()]
+    if not keys:
+        raise SystemExit("TINYFISH_API_KEYS is not set (see .env.example).")
+    active = max(1, min(len(keys), int(e("TINYFISH_ACTIVE_KEYS", "2"))))
     public = e("DEALDOST_PUBLIC_URL", "").rstrip("/")
     if "example.invalid" in public:
         public = ""
     return Settings(
-        tinyfish_api_key=key,
+        tinyfish_api_keys=list(dict.fromkeys(keys)),
+        tinyfish_active=active,
         mcp_secret=e("DEALDOST_MCP_SECRET", ""),
         webhook_token=e("DEALDOST_WEBHOOK_TOKEN", ""),
         public_url=public,
@@ -53,7 +58,7 @@ def settings() -> Settings:
         web_host=e("DEALDOST_WEB_HOST", "127.0.0.1"),
         web_port=int(e("DEALDOST_WEB_PORT", "8766")),
         agent_deadline=float(e("DEALDOST_AGENT_DEADLINE", "100")),
-        agent_slots=int(e("DEALDOST_AGENT_SLOTS", "2")),
+        agent_slots=int(e("DEALDOST_AGENT_SLOTS", str(2 * active))),
         checks_per_hour=int(e("DEALDOST_CHECKS_PER_HOUR", "10")),
         monitor_cron=e("DEALDOST_MONITOR_CRON", "CRON_TZ=Asia/Kolkata 0 */2 * * *"),
         max_tracks=int(e("DEALDOST_MAX_TRACKS", "45")),

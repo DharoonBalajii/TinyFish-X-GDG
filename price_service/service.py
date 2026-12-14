@@ -65,7 +65,7 @@ def normalise_cards(cards) -> list[dict] | str:
 class DealDost:
     def __init__(self, s: Settings, tf: TinyFish | None = None, store: Store | None = None):
         self.s = s
-        self.tf = tf or TinyFish(s.tinyfish_api_key)
+        self.tf = tf or TinyFish(s.tinyfish_api_keys, active=s.tinyfish_active)
         self.store = store or Store(s.db_path)
         self.pipeline = Pipeline(self.tf, self.store, agent_slots=s.agent_slots, agent_deadline=s.agent_deadline)
         self.events = RunEvents()
