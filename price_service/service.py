@@ -27,7 +27,7 @@ from .normalise import parse_inr
 log = logging.getLogger("dealdost.service")
 
 
-from .variants import live_options, question as variant_question
+from .variants import find_url, live_options, question as variant_question, title_to_fields
 
 class RunEvents:
     """In-memory event log per run, for the live progress page (SSE)."""
@@ -80,6 +80,21 @@ class DealDost:
         self.active: dict[str, asyncio.Task] = {}
         self._public_url = s.public_url
         self._bg: set[asyncio.Task] = set()
+        self._ops_last: dict[str, float] = {}
+        if hasattr(self.tf, "on_key_problem"):
+            self.tf.on_key_problem = lambda key_id, why: self.ops(
+                f"key:{key_id}", f"TinyFish key {key_id} is resting: {why[:300]}. Other keys keep serving.")
+
+    def ops(self, key: str, text: str, every_s: float = 1800) -> None:
+        """A note for the operator's Discord (never WhatsApp); at most one per key per half hour."""
+        now = time.time()
+        if now - self._ops_last.get(key, 0) < every_s:
+            return
+        self._ops_last[key] = now
+        try:
+            self.store.queue_alert("discord", f"🛠 DealDost: {text}"[:1800])
+        except Exception:
+            log.exception("could not queue operator note")
 
     # ---- public URL (fixed domain or Cloudflare quick tunnel) -----------------------------------------
     @property
@@ -151,6 +166,33 @@ class DealDost:
         return {"ok": True, "message": "Done. I deleted your pincode, cards, tracked products, alerts and past checks."}
 
     # ---- price check --------------------------------------------------------------------------------
+    async def check_link(self, chat_id: str, url: str, pincode=None, budget=None) -> dict:
+        """A product link from any store: read the page title with TinyFetch, then check all four stores."""
+        u = find_url(url or "")
+        if not u or len(u) > 2000:
+            return {"ok": False, "message": "That doesn't look like a product link. You can also just type the "
+                                            "product, like *iPhone 16 128GB*."}
+        try:
+            d = await self.tf.fetch([u], timeout_ms=30000)
+            page = (d.get("results") or [None])[0]
+        except Exception:
+            log.warning("link fetch failed", exc_info=True)
+            page = None
+        title = ""
+        if page:
+            title = page.get("title") or ""
+            m = re.search(r"^#\s+(.{8,200})$", page.get("text") or "", re.M)
+            if (not title or len(title) < 8 or "add to your order" in title.lower()) and m:
+                title = m.group(1)
+        fields = title_to_fields(title) if title else None
+        if not fields:
+            return {"ok": False, "message": "I couldn't read the product from that link. Please type its name, "
+                                            "like *iPhone 16 128GB black*."}
+        res = await self.check_price(chat_id, fields["brand"], fields["model"], fields["ram_gb"], fields["storage_gb"],
+                                     fields["colour"], pincode, budget, fields["size"])
+        res["from_link"] = {k: v for k, v in fields.items() if v}
+        return res
+
     async def _ask(self, dim: str, brand: str, model: str, fallback: str, missing: list[str]) -> dict:
         """One question at a time, with options the four stores list right now (free TinySearch)."""
         clean = re.sub(r"\s*\d+(?:\.\d+)?\s*(?:tb|gb)\b(?:\s*ram)?", "", model or "", flags=re.I).strip()
@@ -226,6 +268,7 @@ class DealDost:
                         self.store.queue_alert(chat_id, "✅ *Final result*\n" + final)
             except Exception:
                 log.exception("check %s failed", run_id)
+                self.ops("check-crash", f"A price check crashed ({spec.label()}). See journalctl -u dealdost.")
                 self._close_failed_run(run_id)
                 await self.events.add(run_id, {"type": "error"})
                 ready.set()
@@ -304,10 +347,11 @@ class DealDost:
             return {"ok": False, "message": f"Couldn't start tracking ({e}). Please try again later."}
         note = ""
         if rr.listed_price and rr.listed_price <= target:
-            note = f" It's already {inr(rr.listed_price)}, at or below your target."
+            note = f" Good news: it's already {inr(rr.listed_price)}, at or below your target."
+            self.store.update_track_price(tid, rr.listed_price, rr.retrieved_at or now_ist(), alerted=rr.listed_price)
         return {"ok": True, "track_id": tid,
                 "message": f"Tracking {run.spec.label()} on {rr.retailer_label}. I'll message you when it's {inr(target)} "
-                           f"or less (checked every 2 hours by TinyMonitor).{note}"}
+                           f"or less. TinyFish checks it every morning at 10 AM.{note}"}
 
     def list_tracks(self, chat_id: str) -> list[dict]:
         out = []
@@ -334,6 +378,8 @@ class DealDost:
         return {"ok": True, "message": "Stopped tracking it."}
 
     async def on_monitor_webhook(self, payload: dict) -> None:
+        if not isinstance(payload, dict):
+            return
         mid = payload.get("fetch_monitor_id")
         track = self.store.track_by_monitor(mid) if mid else None
         if not track:
@@ -341,6 +387,22 @@ class DealDost:
         if payload.get("outcome") == "unchanged" and track["last_price"] is not None:
             self.store.update_track_price(track["id"], track["last_price"], now_ist())
             return
+        await self.recheck_track(track)
+
+    async def daily_sweep(self) -> int:
+        """10:20 IST: re-check any track whose 10:00 TinyMonitor webhook did not arrive today."""
+        today = now_ist()[:10]
+        n = 0
+        for t in self.store.active_tracks():
+            if (t.get("last_checked_at") or "")[:10] != today:
+                try:
+                    await self.recheck_track(t)
+                    n += 1
+                except Exception:
+                    log.exception("daily re-check of track %s failed", t["id"])
+        return n
+
+    async def recheck_track(self, track: dict) -> None:
         r = RETAILERS[track["retailer"]]
         price = None
         try:   # re-read with TinyFetch (free); Croma needs the agent because its price is script-rendered
@@ -362,7 +424,10 @@ class DealDost:
             self.store.update_track_price(track["id"], track["last_price"], at)
             return
         alerted = None
-        if price <= track["target_price"] and (track["last_alerted_price"] is None or price < track["last_alerted_price"]):
+        if price > track["target_price"]:
+            self.store.update_track_price(track["id"], price, at, reset_alert=True)
+            return
+        if track["last_alerted_price"] is None or price < track["last_alerted_price"]:
             spec = ProductSpec.model_validate_json(track["spec_json"])
             self.store.queue_alert(track["chat_id"],
                                    f"📉 *Price drop!* {spec.label()} is now *{inr(price)}* on {r.label} "

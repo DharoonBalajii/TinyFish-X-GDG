@@ -60,6 +60,6 @@ def settings() -> Settings:
         agent_deadline=float(e("DEALDOST_AGENT_DEADLINE", "100")),
         agent_slots=int(e("DEALDOST_AGENT_SLOTS", str(2 * active))),
         checks_per_hour=int(e("DEALDOST_CHECKS_PER_HOUR", "10")),
-        monitor_cron=e("DEALDOST_MONITOR_CRON", "CRON_TZ=Asia/Kolkata 0 */2 * * *"),
+        monitor_cron=e("DEALDOST_MONITOR_CRON", "CRON_TZ=Asia/Kolkata 0 10 * * *"),
         max_tracks=int(e("DEALDOST_MAX_TRACKS", "45")),
     )

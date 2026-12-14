@@ -19,17 +19,31 @@ platform_toolsets:
 plugins:
   enabled: [dealdost_identity]
 
+# Public bot: Hermes memory is shared by every chat of a profile, so it stays off. Each user's data lives in
+# DealDost's own database, keyed by their WhatsApp chat id (stamped by the dealdost_identity plugin).
+memory:
+  memory_enabled: false
+  user_profile_enabled: false
+
+# No Hermes system text on WhatsApp: no tool/progress/busy/warning notices. Failed replies use the plain
+# sentence from locales/en.yaml; the real error goes to the operator's Discord (plugin hook).
 display:
+  busy_input_mode: queue          # a second message waits; it never interrupts a running price check
+  busy_ack_enabled: false
   platforms:
     whatsapp:
       tool_progress: "off"
       interim_assistant_messages: false
+      long_running_notifications: false
+      busy_ack_detail: false
+      suppress_warning_notifications: true
 
 whatsapp:
   unauthorized_dm_behavior: ignore
 
 platforms:
   whatsapp:
+    gateway_restart_notification: false   # restart/shutdown/back-online notices go to Discord only
     home_channel:                      # the operator's own chat, never a customer's
       platform: whatsapp
       chat_id: "__OWNER_JID__"

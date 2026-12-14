@@ -109,6 +109,7 @@ class TinyFish:
         if client is not None:          # tests
             self.keys[0].client = client
         self.active = max(1, active)
+        self.on_key_problem = None          # set by the service: tells the operator (Discord)
         self._cond = asyncio.Condition()
 
     async def aclose(self) -> None:
@@ -150,6 +151,7 @@ class TinyFish:
                     last = e
                     if e.key_problem:
                         k.rest(e.rest_s, str(e))
+                        self._report(k, str(e))
                         break            # next key
                     if not e.transient or attempt == 2:
                         raise
@@ -159,6 +161,13 @@ class TinyFish:
                         raise last from e
                 await asyncio.sleep(1.5)
         raise last or TinyFishError(f"{what}: every TinyFish key is resting", key_problem=True)
+
+    def _report(self, k: _Key, why: str) -> None:
+        if self.on_key_problem:
+            try:
+                self.on_key_problem(k.id, why)
+            except Exception:
+                log.warning("key problem callback failed", exc_info=True)
 
     # ---- TinySearch -------------------------------------------------------------------------------
     async def search(self, query: str, *, include_domains: str | None = None, location: str = "IN",
@@ -279,6 +288,7 @@ class TinyFish:
             out.error = str(e)
             if e.key_problem:
                 k.rest(e.rest_s, str(e))
+                self._report(k, str(e))
                 out.status = "KEY_REFUSED"
             else:
                 out.status = "HTTP_ERROR"

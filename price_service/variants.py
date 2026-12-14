@@ -139,3 +139,53 @@ def question(dim: str, name: str, options: list[str], fallback: str) -> tuple[st
     lines += [f"{i}. {o}" for i, o in enumerate(opts, 1)]
     lines.append("Reply with the number (or type it).")
     return "\n".join(lines), opts
+
+
+# ---- product links ------------------------------------------------------------------------------------
+
+_TAIL_WORDS = re.compile(r"\b(5g|4g|smartphone|mobile phone|mobile|phone with.*|laptop|notebook|thin and light.*|"
+                         r"with .*|featuring .*|unlocked|dual sim|renewed)\b.*$", re.I)
+
+
+def title_to_fields(title: str) -> dict | None:
+    """Brand, model and variant from a store's product title, e.g.
+    "Apple iPhone 16 (Black, 128 GB)" or "Apple iPhone 16 (128 GB) - Ultramarine" or
+    "Apple MacBook Air M3 (16GB RAM, 512GB SSD) Midnight". None when it doesn't look like a product."""
+    t = re.sub(r"\s+", " ", (title or "")).strip()
+    t = re.sub(r"^buy\s+", "", t, flags=re.I)
+    t = re.split(r"\s+(?:online at|at best price|price in india|: amazon|\| flipkart|- croma|\| reliance)", t, flags=re.I)[0]
+    if len(t) < 4 or ACCESSORY.search(t):
+        return None
+    storage, ram = _storage_and_ram(t)
+    colours = _colours(t)
+    head = re.split(r"[(\[:|,]|\s[-–]\s", t)[0]                       # text before the variant details
+    head = SIZE_GB.sub("", head)
+    head = _TAIL_WORDS.sub("", head)
+    words = head.split()
+    if len(words) < 2:
+        return None
+    brand, model = words[0], " ".join(words[1:7])
+    size = None
+    m = SCREEN.search(t) or CASE_MM.search(t)
+    if m:
+        size = f"{m.group(1)} mm" if m.re is CASE_MM else f"{m.group(1)} inch"
+        model = re.sub(re.escape(m.group(0)), "", model).strip()
+    return {
+        "brand": brand, "model": model,
+        "storage_gb": str(max(storage)) if storage else None,
+        "ram_gb": str(max(ram)) if ram else None,
+        "colour": sorted(colours)[0] if len(colours) == 1 else None,
+        "size": size,
+    }
+
+
+URL_RE = re.compile(r"(https?://[^\s<>\"']+|(?:www\.)?(?:amazon\.in|amzn\.in|amzn\.to|flipkart\.com|dl\.flipkart\.com|"
+                    r"croma\.com|reliancedigital\.in)/[^\s<>\"']*)", re.I)
+
+
+def find_url(text: str) -> str | None:
+    m = URL_RE.search(text or "")
+    if not m:
+        return None
+    u = m.group(1).rstrip(".,)")
+    return u if u.lower().startswith("http") else "https://" + u

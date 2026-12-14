@@ -42,6 +42,16 @@ def main() -> None:
         sent = []
         for r in rows:
             target = r["chat_id"]                      # "whatsapp:<jid>", stamped by the identity plugin
+            if target == "discord":                    # operator note: default profile's Discord home channel
+                env = {**os.environ, "HERMES_HOME": "/home/hermes/.hermes"}
+                p = subprocess.run([HERMES, "send", "-q", "--to", "discord", "--file", "-"], input=r["message"],
+                                   text=True, capture_output=True, timeout=60, env=env)
+                if p.returncode == 0:
+                    sent.append(r["id"])
+                    print(f"sent operator note {r['id']} to discord", flush=True)
+                else:
+                    print(f"discord note {r['id']} failed: exit {p.returncode}: {p.stderr.strip()[-200:]}", flush=True)
+                continue
             if not target.startswith("whatsapp:"):
                 print(f"skip alert {r['id']}: not a WhatsApp chat", flush=True)
                 sent.append(r["id"])

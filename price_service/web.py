@@ -267,11 +267,10 @@ def render_live(run: PriceCheckRun, stages: dict[str, str]) -> str:
     running = run.state == "running"
     when = (run.finished_at or run.started_at or "")
     status = "Checking now" if running else f"Checked {when[:10]} at {when[11:16]} IST"
-    sub = []
+    sub = []   # this page can be forwarded: never show the pincode or which cards someone holds
     if run.pincode:
-        sub.append(f"Pincode {run.pincode}.")
-    sub.append((("Cards: " if len(run.cards) > 1 else "Card: ") + ", ".join(f"{c.bank} {c.type}" for c in run.cards) + ".")
-               if run.cards else "No cards saved.")
+        sub.append("Delivery checked for the asker's pincode.")
+    sub.append("Bank offers matched to their saved cards." if run.cards else "No cards saved.")
     head = (f'<div class="head"><h1>{_e(run.spec.label())}</h1>'
             f'<p class="muted">{_e(status)}. {_e(" ".join(sub))}</p></div>')
     return head + _board(run, stages, running) + _plate(run) + _table(run) + _offers(run)

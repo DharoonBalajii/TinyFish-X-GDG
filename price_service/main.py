@@ -55,6 +55,9 @@ def safe(fn):
             return await fn(*args, **kwargs)
         except Exception:
             log.exception("tool %s failed", fn.__name__)
+            import sys
+            exc = sys.exc_info()[1]
+            dd.ops(f"tool:{fn.__name__}", f"tool {fn.__name__} failed: {type(exc).__name__}: {str(exc)[:200]}")
             return SORRY
     return wrapper
 
@@ -79,6 +82,15 @@ async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None =
     - {message}: send the message."""
     res = await dd.check_price(chat_id, brand, model, ram_gb, storage_gb, colour, pincode, budget, size)
     return json.dumps(res, ensure_ascii=False)
+
+
+@mcp.tool()
+@safe
+async def check_link(chat_id: str, url: str, pincode: str | None = None, budget: str | None = None) -> str:
+    """The user sent a product link (Amazon, Flipkart, Croma, Reliance Digital or any other store).
+    Reads the product from the page and compares all four stores. Returns the same shapes as check_price
+    (a summary, a question with options, or a message); handle them the same way."""
+    return json.dumps(await dd.check_link(chat_id, url, pincode, budget), ensure_ascii=False)
 
 
 @mcp.tool()
@@ -198,7 +210,8 @@ def _run_or_404(run_id: str) -> str:
 
 def _public_json(raw: str) -> dict:
     d = json.loads(raw)
-    d.pop("chat_id", None)   # never show who asked
+    for k in ("chat_id", "pincode", "cards"):   # forwardable link: nothing about who asked
+        d.pop(k, None)
     return d
 
 
@@ -310,6 +323,28 @@ async def tunnel_watch():
         await asyncio.sleep(60)
 
 
+def seconds_until_ist(hour: int, minute: int) -> float:
+    from datetime import datetime, timedelta
+    from .normalise import IST
+    now = datetime.now(IST)
+    nxt = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if nxt <= now:
+        nxt += timedelta(days=1)
+    return (nxt - now).total_seconds()
+
+
+async def daily_sweep_loop():
+    """TinyMonitor checks tracked pages at 10:00 IST; at 10:20 we re-check any it missed."""
+    while True:
+        await asyncio.sleep(seconds_until_ist(10, 20))
+        try:
+            n = await dd.daily_sweep()
+            log.info("daily sweep re-checked %d track(s)", n)
+        except Exception:
+            log.exception("daily sweep failed")
+            dd.ops("sweep", "The 10:20 tracking sweep failed. See journalctl -u dealdost.")
+
+
 async def main() -> None:
     priv = uvicorn.Server(uvicorn.Config(private_app(), host=S.mcp_host, port=S.mcp_port, log_level="warning",
                                          lifespan="on"))
@@ -317,10 +352,12 @@ async def main() -> None:
                                         proxy_headers=True, forwarded_allow_ips="127.0.0.1"))
     log.info("DealDost up: MCP on %s:%d, web on %s:%d", S.mcp_host, S.mcp_port, S.web_host, S.web_port)
     watcher = asyncio.create_task(tunnel_watch())
+    sweeper = asyncio.create_task(daily_sweep_loop())
     try:
         await asyncio.gather(priv.serve(), pub.serve())
     finally:
         watcher.cancel()
+        sweeper.cancel()
         await dd.tf.aclose()
 
 

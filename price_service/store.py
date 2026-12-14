@@ -155,8 +155,12 @@ class Store:
         self._x("UPDATE tracks SET active=0 WHERE id=?", (track_id,))
         return dict(rows[0])
 
-    def update_track_price(self, track_id: int, price: int | None, checked_at: str, alerted: int | None = None) -> None:
-        if alerted is None:
+    def update_track_price(self, track_id: int, price: int | None, checked_at: str, alerted: int | None = None,
+                           reset_alert: bool = False) -> None:
+        if reset_alert:      # back above the target: the next drop below it is news again
+            self._x("UPDATE tracks SET last_price=?, last_checked_at=?, last_alerted_price=NULL WHERE id=?",
+                    (price, checked_at, track_id))
+        elif alerted is None:
             self._x("UPDATE tracks SET last_price=?, last_checked_at=? WHERE id=?", (price, checked_at, track_id))
         else:
             self._x("UPDATE tracks SET last_price=?, last_checked_at=?, last_alerted_price=? WHERE id=?",
