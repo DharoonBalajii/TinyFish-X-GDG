@@ -88,6 +88,9 @@ def product_id(url: str, r: Retailer) -> str | None:
 _HEADING = re.compile(r"^#\s+(.+)$", re.M)
 _PRICE_LINE = re.compile(r"(?:₹|rs\.?\s?)\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)", re.I)
 _MRP = re.compile(r"(?:m\.?r\.?p\.?|list price|bundle list price)\s*:?\s*(?:₹|rs\.?)\s?([0-9][0-9,]*(?:\.[0-9]{1,2})?)", re.I)
+# Lines that carry a rupee figure but are offers, EMI or exchange values, never the selling price.
+_OFFERISH = re.compile(r"\b(?:up\s?to|discount|emi|cashback|savings?|exchange|coupon|bank offer|off on|extra|"
+                       r"protect|applecare|warranty|add to your order|per month|/month|instant)\b", re.I)
 _OOS = re.compile(r"currently unavailable|out of stock|sold out|notify me|coming soon|temporarily unavailable", re.I)
 _IN_STOCK = re.compile(r"\bin stock\b|add to cart|buy now", re.I)
 
@@ -125,7 +128,7 @@ def parse_fetch_page(page: dict, r: Retailer) -> dict:
         for line in window.splitlines():
             if not _PRICE_LINE.search(line):
                 continue
-            if r.price_skip.search(line):
+            if r.price_skip.search(line) or _OFFERISH.search(line):
                 continue
             rng = parse_price_range(line)
             if rng:

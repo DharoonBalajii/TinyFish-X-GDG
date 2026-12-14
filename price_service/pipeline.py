@@ -51,7 +51,7 @@ class Pick:
 
 class Pipeline:
     def __init__(self, tf: TinyFish, store, *, agent_slots: int = 2, agent_deadline: float = 100.0,
-                 use_agent: bool = True, total_budget: float = 300.0):
+                 use_agent: bool = True, total_budget: float = 180.0):
         self.tf = tf
         self.store = store
         self.agent_sem = asyncio.Semaphore(agent_slots)
@@ -326,7 +326,7 @@ class Pipeline:
 
         self._finish(run, results, cards)
         if todo and self.use_agent and pincode:
-            await self.delivery_for_winner(run, results, cards, pincode, emit, t0 + self.total_budget + 120)
+            await self.delivery_for_winner(run, results, cards, pincode, emit, t0 + self.total_budget)
         await emit({"type": "verifying"})
         await self.verify(run)
         run.finished_at = now_ist()
@@ -345,10 +345,11 @@ class Pipeline:
         await emit({"type": "retailer", "retailer": k, "stage": f"TinyFish agent: delivery to {pincode}"})
         async with self.agent_sem:
             left = not_after - time.monotonic()
-            if left < 40:
+            if left < 30:
+                results[k].evidence.raw_snippets.append("delivery run skipped: time budget used")
                 return
             o = await self.tf.agent(results[k].product_url, agent_goal(r, run.spec.label(), pincode, mode="delivery"),
-                                    output_schema=AGENT_SCHEMA, deadline_s=min(90, left))
+                                    output_schema=AGENT_SCHEMA, deadline_s=min(60, left))
         res = o.result if o.status == "COMPLETED" and isinstance(o.result, dict) else {}
         d = str(res.get("delivery_text") or "").strip()
         rr = results[k]
@@ -362,6 +363,7 @@ class Pipeline:
     @staticmethod
     def _finish(run: PriceCheckRun, results: dict[str, RetailerResult], cards: list[Card]) -> None:
         run.results = [results[k] for k in ORDER if k in results]
+        flag_outliers(run.results)
         for rr in run.results:   # cards differ per user, so offers are applied after the shared cache
             if rr.status in ("ok", "low_confidence") and rr.listed_price:
                 rr.effective_price, rr.basis, rr.effective_label = apply_offers(rr.offers, rr.listed_price, cards)
@@ -394,6 +396,24 @@ class Pipeline:
         else:
             rec.verify_note = (f"Price moved on {r.label}: {inr(win.listed_price)} at {win.retrieved_at[11:16]} IST, "
                                f"{inr(again)} at {at[11:16]} IST. Confirm on the page before buying.")
+
+
+def flag_outliers(results: list[RetailerResult]) -> None:
+    """A price far below the MRP or the other stores is almost always a misread (an offer or accessory
+    figure). Mark it doubtful with the reason, so it is shown but never recommended."""
+    priced = [r for r in results if r.status == "ok" and r.listed_price]
+    for r in priced:
+        others = sorted(o.listed_price for o in priced if o is not r)
+        why = None
+        if r.mrp and r.listed_price < 0.5 * r.mrp:
+            why = f"{inr(r.listed_price)} is less than half the MRP of {inr(r.mrp)}"
+        elif others:
+            med = others[len(others) // 2]
+            if r.listed_price < 0.45 * med:
+                why = f"{inr(r.listed_price)} is far below the {inr(med)} seen on other stores"
+        if why:
+            r.status = "low_confidence"
+            r.reason = f"Price looks misread ({why}). Check it on the page."
 
 
 def rank(run: PriceCheckRun) -> Recommendation:

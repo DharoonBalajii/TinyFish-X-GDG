@@ -1,0 +1,40 @@
+# Hermes profile "dealdost": a customer-facing WhatsApp bot whose only tools are DealDost's MCP tools.
+model:
+  default: "deepseek/deepseek-v4-flash-0731"
+  provider: "openrouter"
+
+mcp_servers:
+  dealdost:
+    url: "http://127.0.0.1:8765/mcp"
+    headers:
+      X-DealDost-Secret: "${DEALDOST_MCP_SECRET}"
+    timeout: 180
+
+# Every surface of this profile sees DealDost's tools and nothing else (no terminal, files, web, memory).
+platform_toolsets:
+  whatsapp: [dealdost]
+  cli: [dealdost]
+
+plugins:
+  enabled: [dealdost_identity]
+
+display:
+  platforms:
+    whatsapp:
+      tool_progress: "off"
+      interim_assistant_messages: false
+
+whatsapp:
+  unauthorized_dm_behavior: ignore
+
+platforms:
+  whatsapp:
+    home_channel:                      # the operator's own chat, never a customer's
+      platform: whatsapp
+      chat_id: "__OWNER_JID__"
+      name: Operator
+    extra:
+      bridge_port: 3002
+      allow_admin_from: ["__OWNER_JID__"]
+      group_allow_admin_from: ["__OWNER_JID__"]
+      user_allowed_commands: [new]

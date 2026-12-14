@@ -97,7 +97,7 @@ def score(title: str | None, spec: ProductSpec) -> tuple[float, str | None]:
             s += 0.05
     else:
         s += 0.1
-    if BUNDLE.search(title):
+    if BUNDLE.search(re.sub(r"\b(?:without|no|excluding)\s+apple ?care\+?", "", title, flags=re.I)):
         s = min(s, 0.6)
         reason = "bundle listing (price includes extras)"
     return round(max(0.0, min(1.0, s)), 2), reason

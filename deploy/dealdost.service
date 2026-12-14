@@ -1,0 +1,22 @@
+[Unit]
+Description=DealDost price service (MCP on 127.0.0.1:8765, results web on 127.0.0.1:8766)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=dealdost
+Group=dealdost
+WorkingDirectory=/opt/dealdost
+EnvironmentFile=/etc/dealdost/dealdost.env
+ExecStart=/opt/dealdost/.venv/bin/python -m price_service.main
+Restart=on-failure
+RestartSec=3
+MemoryMax=768M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/dealdost
+
+[Install]
+WantedBy=multi-user.target

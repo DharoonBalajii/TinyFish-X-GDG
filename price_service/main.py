@@ -108,14 +108,6 @@ async def forget_me(chat_id: str) -> str:
     return json.dumps(await dd.forget_me(chat_id), ensure_ascii=False)
 
 
-@mcp.tool()
-async def get_pending_alerts() -> str:
-    """Return queued price-drop alerts as [{chat_id, message}] and mark them delivered. (The alert timer
-    normally sends these; this tool exists for a Hermes cron job.)"""
-    rows = dd.pending_alerts(mark_delivered=True)
-    return json.dumps([{"chat_id": r["chat_id"], "message": r["message"]} for r in rows], ensure_ascii=False)
-
-
 def _secret_ok(headers) -> bool:
     got = headers.get("x-dealdost-secret", "")
     return bool(S.mcp_secret) and hmac.compare_digest(got, S.mcp_secret)

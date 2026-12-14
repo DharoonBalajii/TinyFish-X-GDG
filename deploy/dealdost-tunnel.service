@@ -1,0 +1,15 @@
+[Unit]
+Description=DealDost public results page (Cloudflare quick tunnel to 127.0.0.1:8766)
+After=dealdost.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=dealdost
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:20245 --url http://127.0.0.1:8766
+Restart=always
+RestartSec=5
+MemoryMax=192M
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

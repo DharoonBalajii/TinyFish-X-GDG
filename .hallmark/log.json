@@ -1,0 +1,28 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "wayfind",
+  "axes": "light/mono/cool",
+  "hero": "none",
+  "nav": "top bar, wordmark and two exports",
+  "footer": "two-line disclaimer",
+  "imagery": "none",
+  "photos": [],
+  "entry": "board",
+  "fingerprint": "board+plate+table+offers",
+  "sections": [
+   "board",
+   "plate",
+   "table",
+   "offers"
+  ],
+  "signature": "retailer board updating in place, ink plate with the best price",
+  "waived": [
+   "64"
+  ],
+  "prompt": "DealDost results page",
+  "date": "2026-12-14",
+  "mode": "build"
+ }
+]

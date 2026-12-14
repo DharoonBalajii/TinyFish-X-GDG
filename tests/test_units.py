@@ -159,3 +159,34 @@ def test_storage_inside_model_text():
 
 def test_pincode():
     assert valid_pincode(" 628 001 ") == "628001" and valid_pincode("012345") is None
+
+
+# ---- misread guards (synthetic) ----------------------------------------------------------------------
+
+def test_offer_lines_are_not_taken_as_price():
+    from price_service.retailers import RETAILERS, parse_fetch_page
+    text = ("# Synthetic Phone 128 GB Black\n\n##### Offers\n* Bank Offer\n  Upto ₹3,000.00 discount on select Credit Cards\n"
+            "* No Cost EMI\n  Upto ₹1,111.00 EMI interest savings\n\n₹50,000.00\nM.R.P.: ₹60,000.00\n")
+    p = parse_fetch_page({"text": text, "title": "Synthetic Phone 128 GB Black"}, RETAILERS["amazon"])
+    assert p["listed_price"] == 50000 and p["mrp"] == 60000
+
+
+def test_outlier_price_is_flagged_not_recommended():
+    from price_service.models import RetailerResult
+    from price_service.pipeline import flag_outliers
+    rs = [RetailerResult(retailer="amazon", retailer_label="Amazon.in", status="ok", listed_price=3000, match_confidence=0.95, retrieved_at="2026-01-01T00:00:00+05:30"),
+          RetailerResult(retailer="flipkart", retailer_label="Flipkart", status="ok", listed_price=50000, match_confidence=0.95, retrieved_at="2026-01-01T00:00:00+05:30"),
+          RetailerResult(retailer="reliance", retailer_label="Reliance Digital", status="ok", listed_price=51000, mrp=60000,
+                         match_confidence=0.95, retrieved_at="2026-01-01T00:00:00+05:30")]
+    flag_outliers(rs)
+    assert rs[0].status == "low_confidence" and "misread" in rs[0].reason
+    assert rs[1].status == "ok" and rs[2].status == "ok"
+
+
+def test_without_applecare_is_not_a_bundle():
+    from price_service.match import score
+    spec = build_spec("Apple", "iPhone 16", None, 128, "black", "iPhone 16 128GB black")
+    conf, why = score("Apple iPhone 16 128 GB Black Colour: Black, Size: 128 GB, Configuration: Without Apple Care", spec)
+    assert conf >= 0.85, why
+    conf2, why2 = score("Apple iPhone 16 128 GB Black with AppleCare+ bundle", spec)
+    assert conf2 <= 0.6 and "bundle" in why2

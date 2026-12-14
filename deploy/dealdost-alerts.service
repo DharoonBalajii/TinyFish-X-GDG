@@ -1,0 +1,16 @@
+[Unit]
+Description=DealDost WhatsApp sender (final results and price-drop alerts via hermes -p dealdost send)
+After=dealdost.service
+Requires=dealdost.service
+
+[Service]
+User=hermes
+Environment=HOME=/home/hermes
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+ExecStart=/usr/bin/python3 -u /opt/dealdost/deploy/send_alerts.py
+Restart=always
+RestartSec=10
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
