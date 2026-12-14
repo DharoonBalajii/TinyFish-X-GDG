@@ -12,7 +12,7 @@ from collections import defaultdict
 import httpx
 
 from .config import Settings
-from .format import whatsapp_summary
+from .format import followup, whatsapp_summary
 from .models import Card, PriceCheckRun, ProductSpec
 from .normalise import inr, now_ist
 from .offers import detect_banks
@@ -70,6 +70,12 @@ def _body(text: str) -> str:
     return "\n".join(l for l in text.splitlines() if not l.startswith("Checked "))
 
 
+PINCODE_QUESTION = "What's your 6-digit pincode? I'll use it to check delivery."
+CARDS_QUESTION = ("Which bank cards do you have? Just the bank and type, like *HDFC credit*. "
+                  "I'll use them to find card offers.\n\nReply *none* if you'd rather skip.")
+READY = "You're all set. Send me any product name or link 🔎"
+
+
 class DealDost:
     def __init__(self, s: Settings, tf: TinyFish | None = None, store: Store | None = None):
         self.s = s
@@ -92,7 +98,7 @@ class DealDost:
             return
         self._ops_last[key] = now
         try:
-            self.store.queue_alert("discord", f"🛠 DealDost: {text}"[:1800])
+            self.store.queue_alert("discord", f"🛠 DealMate: {text}"[:1800])
         except Exception:
             log.exception("could not queue operator note")
 
@@ -147,11 +153,25 @@ class DealDost:
             self.store.set_cards(chat_id, norm)
             msgs.append("cards: " + (", ".join(f"{c['bank']} {c['type']}" for c in norm) or "none"))
         self.store.ensure_user(chat_id)
-        return {"ok": True, "saved": msgs, **self.get_profile(chat_id)}
+        prof = self.get_profile(chat_id)
+        if prof["next_setup"] == "cards":
+            reply = "Saved ✅\n\n" + CARDS_QUESTION
+        elif cards is not None:
+            names = ", ".join(f"{c['bank']} {c['type']}" for c in self.store.get_cards(chat_id))
+            reply = (f"Saved ✅ {names}\n\n" if names else "Okay, no cards ✅\n\n") + READY
+        else:
+            reply = f"Saved ✅ Pincode {prof['pincode']}."
+        return {"ok": True, "saved": msgs, "reply": reply, **prof}
 
     def get_profile(self, chat_id: str) -> dict:
-        return {"pincode": self.store.get_pincode(chat_id), "cards": self.store.get_cards(chat_id),
-                "tracks": len(self.store.list_tracks(chat_id))}
+        pin, cards = self.store.get_pincode(chat_id), self.store.get_cards(chat_id)
+        nxt = "pincode" if not pin else ("cards" if not cards and not self.store.cards_answered(chat_id) else None)
+        out = {"pincode": pin, "cards": cards, "tracks": len(self.store.list_tracks(chat_id)), "next_setup": nxt}
+        if nxt == "pincode":
+            out["ask"] = PINCODE_QUESTION
+        elif nxt == "cards":
+            out["ask"] = CARDS_QUESTION
+        return out
 
     async def forget_me(self, chat_id: str) -> dict:
         t = self.active.pop(chat_id, None)
@@ -210,7 +230,7 @@ class DealDost:
                 "missing": missing}
 
     async def check_price(self, chat_id: str, brand: str, model: str, ram_gb=None, storage_gb=None, colour=None,
-                          pincode=None, budget=None, size=None, wait_s: float = 75.0) -> dict:
+                          pincode=None, budget=None, size=None, wait_s: float = 120.0) -> dict:
         if looks_like_card_number(brand, model, ram_gb, storage_gb, colour, pincode, budget, size):
             return {"ok": False, "message": CARD_REPLY}
         if size and str(size).strip() and str(size).strip().lower() not in (model or "").lower():
@@ -247,11 +267,23 @@ class DealDost:
         import uuid
         run_id = uuid.uuid4().hex
         ready = asyncio.Event()
+        extras = []
+        if cards:
+            extras.append("card offers")
+        if pin:
+            extras.append(f"delivery to {pin}")
+        next_step = f"⏳ Checking {' and '.join(extras)}. I'll message you in 2 to 3 minutes." if extras else ""
+        from .retailers import ORDER
+        if not all(self.store.cache_get(f"res:{k}:{spec.key()}") for k in ORDER):
+            self.store.queue_alert(chat_id, f"🔎 Checking *{spec.label()}* on all stores. About a minute…")
 
         async def emit(ev: dict) -> None:
             await self.events.add(run_id, ev)
             if ev.get("type") in ("preliminary", "done"):
                 ready.set()
+
+        holder: dict = {"prelim": None, "answered": False}
+        replied = asyncio.Event()
 
         async def go() -> None:
             try:
@@ -260,27 +292,29 @@ class DealDost:
                     await asyncio.wait_for(replied.wait(), timeout=30)
                 except asyncio.TimeoutError:
                     pass
-                if ready_sent["v"] == "preliminary":   # the chat got the quick answer; push the final one
-                    final = whatsapp_summary(run, self.results_url(run.run_id))
-                    if _body(final) == _body(sent_text["v"]):
-                        self.store.queue_alert(chat_id, "✅ Done. The prices above are final.")
-                    else:
-                        self.store.queue_alert(chat_id, "✅ *Final result*\n" + final)
+                prev = holder["prelim"]
+                if holder.get("late"):   # the chat was told it's taking longer: send the prices now
+                    self.store.queue_alert(chat_id, whatsapp_summary(run, self.results_url(run_id)))
+                elif prev is not None and extras:
+                    text = followup(prev, run, had_cards=bool(cards), pincode=pin)
+                    if text:
+                        self.store.queue_alert(chat_id, text)
+                elif prev is not None:
+                    text = followup(prev, run, had_cards=False, pincode=None)
+                    if text:   # only a moved price is worth a second message
+                        self.store.queue_alert(chat_id, text)
             except Exception:
                 log.exception("check %s failed", run_id)
                 self.ops("check-crash", f"A price check crashed ({spec.label()}). See journalctl -u dealdost.")
                 self._close_failed_run(run_id)
                 await self.events.add(run_id, {"type": "error"})
                 ready.set()
-                if ready_sent["v"] == "preliminary":
-                    self.store.queue_alert(chat_id, "I couldn't finish reading bank offers this time. "
-                                                    "The prices I sent above still stand.")
+                if holder["prelim"] is not None and extras:
+                    self.store.queue_alert(chat_id, "I couldn't read the extra details this time. "
+                                                    "The prices above still stand.")
             finally:
                 self.active.pop(chat_id, None)
 
-        ready_sent = {"v": None}
-        sent_text = {"v": ""}
-        replied = asyncio.Event()
         task = self._spawn(go())
         self.active[chat_id] = task
         try:
@@ -292,13 +326,15 @@ class DealDost:
             return {"ok": False, "message": "Something went wrong starting the check. Please try again."}
         run = PriceCheckRun.model_validate_json(raw)
         done = run.state == "done"
-        ready_sent["v"] = "done" if done else "preliminary"
+        if not any(r.status != "pending" for r in run.results) and not done:
+            holder["late"] = True
+            replied.set()
+            return {"ok": True, "final": False, "run_id": run_id,
+                    "reply": "This one is taking longer than usual. I'll send the prices here as soon as they're in."}
+        holder["prelim"] = run
         replied.set()
-        text = whatsapp_summary(run, self.results_url(run_id))
-        sent_text["v"] = text
-        if not done:
-            text += "\n⏳ Still reading bank offers. I'll send the final prices in about 2 minutes."
-        return {"ok": True, "final": done, "run_id": run_id, "results_url": self.results_url(run_id), "summary": text}
+        text = whatsapp_summary(run, self.results_url(run_id), "" if done else next_step)
+        return {"ok": True, "final": done, "run_id": run_id, "reply": text}
 
     def _close_failed_run(self, run_id: str) -> None:
         """A crashed check must not leave its page on "Checking now" forever."""
@@ -350,8 +386,8 @@ class DealDost:
             note = f" Good news: it's already {inr(rr.listed_price)}, at or below your target."
             self.store.update_track_price(tid, rr.listed_price, rr.retrieved_at or now_ist(), alerted=rr.listed_price)
         return {"ok": True, "track_id": tid,
-                "message": f"Tracking {run.spec.label()} on {rr.retailer_label}. I'll message you when it's {inr(target)} "
-                           f"or less. TinyFish checks it every morning at 10 AM.{note}"}
+                "message": f"🔔 Done. I'll message you when *{run.spec.label()}* is {inr(target)} or less on "
+                           f"{rr.retailer_label}. I check every morning at 10 AM.{note}"}
 
     def list_tracks(self, chat_id: str) -> list[dict]:
         out = []

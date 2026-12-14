@@ -22,6 +22,11 @@ class Retailer:
     fetch_has_price: bool                  # TinyFetch returns the price (False: rendered by JS)
     agent_notes: str = ""
     keep_query: tuple[str, ...] = field(default_factory=tuple)
+    search_url: str = ""                   # the site's own search results page, {q} = url-encoded query
+
+    def search_page(self, query: str) -> str:
+        from urllib.parse import quote
+        return self.search_url.format(q=quote(query)) if self.search_url else self.home
 
 
 _SKIP_COMMON = r"emi|per month|/m\b|x \d+m|cashback|exchange|protect promise|buy at|pay ₹|coupon|save extra|bank offer|" \
@@ -33,6 +38,7 @@ RETAILERS: dict[str, Retailer] = {
         product_url=re.compile(r"amazon\.in/(?:[^/?#]+/)?(?:dp|gp/product)/([A-Z0-9]{10})", re.I),
         own_seller=re.compile(r"amazon", re.I), sells_itself=False,
         price_skip=re.compile(_SKIP_COMMON, re.I), fetch_has_price=True,
+        search_url="https://www.amazon.in/s?k={q}",
         agent_notes="On Amazon the bank offers are in the 'Offers' carousel under the price; click the 'Bank Offer' card "
                     "to open its side panel with every offer.",
     ),
@@ -42,13 +48,14 @@ RETAILERS: dict[str, Retailer] = {
         own_seller=re.compile(r"flipkart", re.I), sells_itself=False,
         price_skip=re.compile(_SKIP_COMMON, re.I), fetch_has_price=True,
         agent_notes="On Flipkart open 'Bank offers' / 'View all offers' to see each offer with its T&C text.",
-        keep_query=("pid",),
+        keep_query=("pid",), search_url="https://www.flipkart.com/search?q={q}",
     ),
     "croma": Retailer(
         key="croma", label="Croma", domain="croma.com", home="https://www.croma.com/",
         product_url=re.compile(r"croma\.com/[^/?#]+/p/(\d+)", re.I),
         own_seller=None, sells_itself=True,
         price_skip=re.compile(_SKIP_COMMON, re.I), fetch_has_price=False,
+        search_url="https://www.croma.com/searchB?q={q}%3Arelevance&text={q}",
         agent_notes="On Croma the price loads after the page script runs; wait for it. Bank offers are under "
                     "'Bank Offers' / 'View All Offers'.",
     ),
@@ -57,6 +64,7 @@ RETAILERS: dict[str, Retailer] = {
         product_url=re.compile(r"reliancedigital\.in/product/[^/?#]+-(\d+)", re.I),
         own_seller=None, sells_itself=True,
         price_skip=re.compile(_SKIP_COMMON, re.I), fetch_has_price=True,
+        search_url="https://www.reliancedigital.in/products?q={q}",
         agent_notes="On Reliance Digital bank offers are listed under 'Offers' / 'View all offers'.",
     ),
 }
@@ -194,38 +202,34 @@ AGENT_SCHEMA = {
 _RULES = (
     "Rules: do not log in, do not add to cart, do not buy, do not change the variant, do not open other pages. "
     "If a CAPTCHA or puzzle appears, stop at once and return status 'blocked' — never try to solve it. "
-    "Copy prices and offer text exactly as shown; never estimate or calculate. "
-    "Be quick: return as soon as you have the data (aim for 5 actions or fewer)."
+    "Copy prices and offer text exactly as shown; never estimate or calculate."
 )
+
+_READ = ("Read the product title, the selected variant (RAM, storage, colour, size), the selling price exactly as shown "
+         "(wait for it to load), the MRP (struck-through price), the seller name, and whether it can be bought now. "
+         "If it is sold out or unavailable, return status 'out_of_stock'.")
 
 
 def agent_goal(r: Retailer, spec_label: str, pincode: str | None, *, mode: str) -> str:
-    """mode: 'offers' (price already known), 'full' (price + offers, e.g. Croma), 'search' (find the page first),
-    'delivery' (pincode only)."""
+    """mode: 'price' (on the product page: price only, fast), 'search' (find the page, then price),
+    'offers' (on the product page: the bank offers list), 'delivery' (pincode only)."""
     if mode == "delivery":
         return (f"Type pincode {pincode} into this page's delivery/pincode box once and apply it, then copy the "
                 "delivery date shown into delivery_text and set pincode_applied true. If there is no pincode box or it "
                 "does not work the first time, return with delivery_text empty. Set status 'ok' and offers []. "
                 + _RULES)
-    steps = []
+    if mode == "offers":
+        return ("1. Copy the product title and the selling price shown at the top of the page. "
+                "2. Open the bank offers list with one click ('Bank Offer', 'View all offers', 'more offers') and copy "
+                "every bank/card offer: its title and its full conditions text word for word (card type, discount, "
+                "maximum discount, minimum order value). Skip EMI-plan rows. Do not open separate T&C pages. "
+                "If the list does not open, copy the offers visible on the page. Finish within 5 actions. "
+                f"{r.agent_notes} {_RULES}")
     if mode == "search":
-        steps.append(
-            f"Use this site's search box to search for \"{spec_label}\". Open the product page that exactly matches "
-            "that model, storage/RAM and colour (not an accessory, not renewed/refurbished, not a different model). "
-            "If no exact match exists, return status 'not_found'. Put the product page URL in product_url."
-        )
-    if mode in ("search", "full"):
-        steps.append(
-            "Read the product title, the selected variant (RAM, storage, colour), the selling price exactly as shown "
-            "(wait for it to load), the MRP (struck-through price), the seller name, and whether it can be bought now. "
-            "If it is sold out or unavailable, return status 'out_of_stock'."
-        )
-    else:
-        steps.append("Copy the product title and the selling price shown at the top of the page.")
-    steps.append(
-        "Open the bank offers list with one click ('Bank Offer', 'View all offers', 'more offers') and copy every "
-        "bank/card offer: its title and its full conditions text word for word (card type, discount, maximum "
-        "discount, minimum order value). Skip EMI-plan rows. Do not open separate T&C pages."
-    )
-    numbered = " ".join(f"{i}. {s}" for i, s in enumerate(steps, 1))
-    return f"{numbered} {r.agent_notes} {_RULES}"
+        return (f"1. This should be {r.label}'s search results for \"{spec_label}\"; if it is not, use the site's "
+                "search box. Open the product page that exactly matches that model and variant (not an accessory, "
+                "not renewed/refurbished, not a different model). If no exact match exists, return status "
+                f"'not_found'. Put the product page URL in product_url. 2. {_READ} "
+                "Do not open bank offers. Set offers []. Return as soon as you have the price. " + _RULES)
+    return (f"Close any popup. {_READ} Do not click anything else and do not open bank offers; set offers []. "
+            "Return as soon as you have the price (2 or 3 actions). " + _RULES)

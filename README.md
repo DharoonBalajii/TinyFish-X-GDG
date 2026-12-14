@@ -1,4 +1,4 @@
-# DealDost
+# DealMate
 
 A WhatsApp assistant that checks live gadget prices in India on **Amazon.in, Flipkart, Croma and Reliance Digital**, built on **TinyFish** for TinyFish × GDG Build Day (Track 2).
 
@@ -8,14 +8,14 @@ Send it a product ("iPhone 16 128GB black"), just a name ("iPhone 16", and it as
 - buy links and the time each price was read
 - a results page with CSV and JSON export
 
-It can also watch a product: TinyMonitor re-reads the page every morning at 10:00 IST (with a 10:20 sweep for any missed webhook), and DealDost messages you as soon as the price is at or below your target. You hear again only if it drops further, or rises above the target and comes back down.
+It can also watch a product: TinyMonitor re-reads the page every morning at 10:00 IST (with a 10:20 sweep for any missed webhook), and DealMate messages you as soon as the price is at or below your target. You hear again only if it drops further, or rises above the target and comes back down.
 
-> Built with AI coding assistance during the event. Every figure DealDost shows comes from a live TinyFish run.
+> Built with AI coding assistance during the event. Every figure DealMate shows comes from a live TinyFish run.
 
 ## How it works
 
 ```
-WhatsApp ── Hermes gateway (profile "dealdost", OpenRouter DeepSeek V4 Flash, only DealDost tools)
+WhatsApp ── Hermes gateway (profile "dealdost", OpenRouter Claude Haiku 5.5, only DealMate tools)
               │  MCP over HTTP (shared secret), identity plugin stamps the real WhatsApp chat id
               ▼
         price service (Python, FastAPI, SQLite) ── TinyFish: Search · Fetch · Agent · Monitor
@@ -24,19 +24,21 @@ WhatsApp ── Hermes gateway (profile "dealdost", OpenRouter DeepSeek V4 Flash
               └─ alert sender ── hermes -p dealdost send ── WhatsApp
 ```
 
-A check runs in two phases.
+A check runs in two stages.
 
-**Phase A (free, about 30–60 s).**
-1. TinySearch finds each store's product page.
-2. One TinyFetch call reads all the pages.
-3. The parser pulls the title, price, MRP, seller and stock from the page text.
-4. The bot replies with this preliminary result.
+**Stage 1, prices (about 45–75 s).**
+1. TinySearch finds each store's product page (free, cached 7 days).
+2. At the same time:
+   - one TinyFetch call reads the candidate pages (free);
+   - one TinyFish browser agent per store reads only the price, with no clicks. It starts on the product page, or on the store's own search results when search found nothing.
+3. At 45 s, any agent still running is stopped if the free page read already has that store's price or stock. Otherwise it runs to its 75 s deadline.
+4. WhatsApp gets one aligned message: a price table in a monospace block, the best store with its buy link, and the results page link.
 
-**Phase B (paid, in the background).**
-1. TinyFish browser agents open each page in priority order and read the bank offers. They also read the price where the page text has none (Croma renders its price with JavaScript).
-2. One short agent run checks delivery to your pincode, only for the recommended store.
+**Stage 2, extras (in the background, only when useful).**
+1. Bank offers: only if the person saved cards, on the two cheapest stores.
+2. Delivery date: only if they saved a pincode, on the best store.
 3. TinyFetch re-reads the winner's page as a check.
-4. The final result arrives on WhatsApp through the alert sender.
+4. A short follow-up message gives the card saving, the delivery date, or a changed price. If none of these happened, no message is sent.
 
 ### TinyFish usage and cost
 
@@ -44,13 +46,13 @@ A check runs in two phases.
 | --- | --- | --- |
 | TinySearch | finding product pages (cached 7 days) | free up to 12,000/day |
 | TinyFetch | reading all four pages in one call, and verifying the winner | free up to 1,000 URLs/day |
-| TinyAgent | bank offers, JS-only prices, delivery for the pincode | $0.016 per step |
-| TinyMonitor | price tracking (fetch monitor every 2 h, webhook) | $0.005 per run |
+| TinyAgent | the live price on every store, bank offers, delivery for the pincode | $0.016 per step |
+| TinyMonitor | price alerts (fetch monitor every morning at 10:00 IST, webhook) | $0.005 per run |
 
-Agents run with the stealth browser profile and a deadline. A slow run is cancelled with `POST /v1/runs/{id}/cancel`, so it stops costing money. Full results are cached for 10 minutes, but only when offers were read.
+Agents run with the stealth browser profile and a deadline. A slow run is cancelled with `POST /v1/runs/{id}/cancel`, so it stops costing money. Store results are cached for 10 minutes. Cards and pincodes are never part of the cache.
 
 **Key pool.** `TINYFISH_API_KEYS` takes several keys, one per account.
-- The first `TINYFISH_ACTIVE_KEYS` (default 2) serve traffic. Each account runs 2 browsers at once, so two keys give four.
+- All keys serve traffic by default (`TINYFISH_ACTIVE_KEYS` can hold some back as fallbacks). Each account runs 2 browsers at once: two keys give four, three give six.
 - The remaining keys are fallbacks. A key that answers 401, 402 or 403, or has used its daily allowance, rests and the next key takes over.
 - `scripts/test_keypool_live.py` checks this live: an invalid key falls back without an error, and four agents start within 4 s on two keys.
 
@@ -74,7 +76,7 @@ Listed price, MRP and effective price are always three separate numbers.
 
 ## Rules the code keeps
 
-- DealDost never logs in, adds to cart or buys. There are no retailer credentials anywhere.
+- DealMate never logs in, adds to cart or buys. There are no retailer credentials anywhere.
 - No prices, products or offers live in code or config. Test fixtures use obviously synthetic values and stay in `tests/`.
 - Every request queries all four stores. A store that can't be read appears with a status (`blocked`, `failed`, `not_found`, `out_of_stock`, `low_confidence`) and a reason.
 - CAPTCHAs and bot checks are reported, never bypassed.
@@ -91,6 +93,15 @@ Listed price, MRP and effective price are always three separate numbers.
   - Restart notices and warnings are switched off for WhatsApp.
   - A second message waits in a queue instead of interrupting a running check.
 - **Problems go to the operator's Discord.** Model failures (from a plugin hook), crashed tools or checks, and TinyFish keys that are refused or out of credit are sent with `hermes send --to discord`, at most one note per problem per 30 minutes.
+
+## Admin page
+
+`price_service/admin.py` is a private operator page with four tables: price checks (each store's price or status), price alerts, people, and the TinyFish keys. Each table downloads as CSV or JSON, and each check also downloads on its own.
+- It listens on 127.0.0.1 only, and only when `DEALDOST_ADMIN_PASSWORD` is set. It uses HTTP Basic auth and locks out an address for 15 minutes after 10 wrong passwords.
+- Phone numbers are shortened to their last four digits.
+- It has no scripts and is marked noindex.
+- It is never linked from WhatsApp or the results page.
+- On the VPS, nginx publishes it under an existing hostname (`deploy/nginx/dealmate-admin.conf`, with a per-address request limit).
 
 ## Setup
 
@@ -110,12 +121,12 @@ cp .env.example .env          # TinyFish keys, MCP secret, webhook token
 **Hermes** (see `hermes/`):
 - A `dealdost` profile with `SOUL.md` and `config.yaml`.
 - WhatsApp sees only the `dealdost` MCP toolset. Tool progress and interim messages are off; admin commands come only from the operator.
-- The `dealdost_identity` plugin overwrites `chat_id` on every DealDost tool call with the real WhatsApp sender, so the model can't act for another user.
-- The model is `deepseek/deepseek-v4-flash-0731` on OpenRouter: it supports tool calling and costs about $0.001 per message.
+- The `dealdost_identity` plugin overwrites `chat_id` on every DealMate tool call with the real WhatsApp sender, so the model can't act for another user.
+- The model is `anthropic/claude-haiku-5.5` on OpenRouter ($0.10 in / $0.50 out per million tokens). It is fast, reliable at tool calls and sends tool text unchanged; it costs about $0.002 per message.
 
 ## Limitations
 
-- **Browsers:** TinyFish runs 2 agent browsers per account. A full check takes about 2–3 minutes. The preliminary answer comes sooner.
+- **Speed:** prices arrive in about 45–75 s. Bank offers need several clicks, and TinyFish took 15–20 s per click in testing, so the card follow-up can take 2–3 minutes.
 - **Pincode:** it can't be set through a URL on any of the four stores (tested), so delivery for your pincode needs an agent run. It is only done for the recommended store; other delivery dates are the site's default location and are labelled as such.
 - **Croma:** its price is rendered by JavaScript, and its price API is blocked to Fetch, so Croma always needs an agent run.
 - **Bank offers:** they sometimes time out or meet a CAPTCHA (often Flipkart). The price is then still shown, marked "bank offers not read".
@@ -124,8 +135,8 @@ cp .env.example .env          # TinyFish keys, MCP secret, webhook token
 
 ## Demo script
 
-1. A first message gets onboarding: DealDost asks for a pincode and cards (bank and type only).
-2. "iPhone 16 128GB black": the preliminary prices arrive in about a minute, the final result with bank offers after that. Open the results page to watch the board fill in.
+1. A first message gets onboarding: DealMate asks for a pincode and cards (bank and type only).
+2. "iPhone 16 128GB black": a "Checking…" note comes at once, then the price table in about a minute, then the card-offer follow-up. Open the results page to watch the board fill in.
 3. Send a 16-digit number: it is rejected with the card-number warning.
 4. "Alert me below ₹65,000": a TinyMonitor is created.
 5. `/forget`: everything about you is deleted.

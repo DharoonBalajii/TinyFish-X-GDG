@@ -94,13 +94,13 @@ async def call(tool, **kw) -> str:
 ])
 async def test_check_price_bad_input_never_errors(kw):
     out = json.loads(await call("check_price", chat_id="whatsapp:t1", **kw))
-    assert out.get("summary") or out.get("message") or out.get("question")
+    assert out.get("reply") or out.get("message") or out.get("question")
 
 
 async def test_check_price_with_tinyfish_down_reports_every_store():
     main.dd.pipeline._cache_off = True
     out = json.loads(await call("check_price", chat_id="whatsapp:down", brand="Acme", model="Phone 9", storage_gb="128"))
-    s = out.get("summary") or out.get("message")
+    s = out.get("reply") or out.get("message")
     assert s
     for name in ("Amazon", "Flipkart", "Croma", "Reliance"):
         assert name in s, s
@@ -111,7 +111,7 @@ async def test_check_price_with_crashing_client():
     main.dd.tf = tf
     main.dd.pipeline.tf = tf
     out = json.loads(await call("check_price", chat_id="whatsapp:crash", brand="Acme", model="Phone 8", storage_gb="64"))
-    assert out.get("summary") or out.get("message")
+    assert out.get("reply") or out.get("message")
     await asyncio.sleep(0.2)
     assert "whatsapp:crash" not in main.dd.active      # not stuck "still checking"
 
@@ -178,8 +178,10 @@ TECH_WORDS = ("TinySearch", "TinyFetch", "HTTP", "timeout", "agent could not", "
 
 async def test_all_stores_down_gives_one_plain_sentence():
     out = json.loads(await call("check_price", chat_id="whatsapp:plain", brand="Acme", model="Phone 7", storage_gb="32"))
-    s = out["summary"]
-    assert "couldn't reach Amazon.in, Flipkart, Croma or Reliance Digital" in s
+    s = out["reply"]
+    assert "couldn't reach the stores" in s
+    for name in ("Amazon", "Flipkart", "Croma", "Reliance"):
+        assert name in s
     for w in TECH_WORDS:
         assert w not in s.split("⏳")[0], (w, s)
 
@@ -189,7 +191,7 @@ async def test_unchanged_final_result_is_not_sent_twice():
     await call("check_price", chat_id="whatsapp:dup", brand="Acme", model="Phone 6", storage_gb="16")
     await asyncio.sleep(0.3)
     msgs = [a["message"] for a in main.dd.store.lease_alerts() if a["chat_id"] == "whatsapp:dup"]
-    assert msgs == [] or msgs == ["✅ Done. The prices above are final."], msgs
+    assert all("Checking" in m for m in msgs) and len(msgs) <= 1, msgs   # only the "Checking…" note
 
 
 async def test_crash_after_quick_answer_closes_page_and_tells_user(monkeypatch):
@@ -210,6 +212,7 @@ async def test_crash_after_quick_answer_closes_page_and_tells_user(monkeypatch):
         raise RuntimeError("synthetic crash in phase B")
 
     monkeypatch.setattr(main.dd.pipeline, "run", run_then_crash)
+    await call("save_profile", chat_id="whatsapp:boom", cards=[{"bank": "HDFC", "type": "credit"}])
     out = json.loads(await call("check_price", chat_id="whatsapp:boom", brand="Acme", model="Phone 5", storage_gb="8"))
     assert out["ok"] and not out["final"]
     await asyncio.sleep(0.3)

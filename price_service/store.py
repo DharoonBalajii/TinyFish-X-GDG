@@ -40,6 +40,9 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
         self._db.executescript(SCHEMA)
+        cols = {r["name"] for r in self._db.execute("PRAGMA table_info(users)")}
+        if "cards_answered" not in cols:   # 1 once the person answered the cards question (even "none")
+            self._db.execute("ALTER TABLE users ADD COLUMN cards_answered INTEGER NOT NULL DEFAULT 0")
 
     def _x(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -61,8 +64,13 @@ class Store:
         rows = self._all("SELECT pincode FROM users WHERE chat_id=?", (chat_id,))
         return rows[0]["pincode"] if rows else None
 
+    def cards_answered(self, chat_id: str) -> bool:
+        rows = self._all("SELECT cards_answered FROM users WHERE chat_id=?", (chat_id,))
+        return bool(rows and rows[0]["cards_answered"])
+
     def set_cards(self, chat_id: str, cards: list[dict]) -> None:
         self.ensure_user(chat_id)
+        self._x("UPDATE users SET cards_answered=1 WHERE chat_id=?", (chat_id,))
         with self._lock:
             self._db.execute("BEGIN")
             self._db.execute("DELETE FROM cards WHERE chat_id=?", (chat_id,))

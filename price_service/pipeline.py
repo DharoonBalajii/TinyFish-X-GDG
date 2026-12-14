@@ -1,8 +1,11 @@
-"""Price check orchestration in two phases.
+"""Price check orchestration in two stages.
 
-Phase A (≈20–30 s, free): TinySearch per retailer → one TinyFetch for all candidate pages → prices.
-Phase B (background):    TinyAgent per retailer (TinyFish allows 2 browsers at once) reads the bank
-                          offers, the pincode delivery date, and Croma's script-rendered price.
+Stage 1, prices (≈30–75 s): TinySearch finds each product page; then, all at once, one TinyFetch for the
+          candidate pages (free) and one TinyFish agent per retailer that only reads the price (no clicks),
+          starting on the product page or the site's own search results. The user gets the prices here.
+Stage 2, extras (background, only when useful): an agent per priced retailer reads the bank offers (only if
+          the user saved cards), one reads the delivery date for the user's pincode on the winner, and a
+          free re-fetch double-checks the winning price.
 
 All four retailers always end with a status and a reason (hard rule 3); one failing never stops the others.
 """
@@ -50,14 +53,17 @@ class Pick:
 
 
 class Pipeline:
-    def __init__(self, tf: TinyFish, store, *, agent_slots: int = 2, agent_deadline: float = 100.0,
-                 use_agent: bool = True, total_budget: float = 180.0):
+    def __init__(self, tf: TinyFish, store, *, agent_slots: int = 4, agent_deadline: float = 75.0,
+                 use_agent: bool = True, total_budget: float = 180.0, offers_deadline: float = 150.0,
+                 soft_wait: float = 45.0):
         self.tf = tf
         self.store = store
         self.agent_sem = asyncio.Semaphore(agent_slots)
         self.agent_deadline = agent_deadline
         self.use_agent = use_agent
         self.total_budget = total_budget
+        self.offers_deadline = offers_deadline
+        self.soft_wait = soft_wait   # after this, a slow agent is dropped if the free page read already has the price
 
     # ---- discovery ----------------------------------------------------------------------------------
     async def discover(self, r: Retailer, spec: ProductSpec) -> list[tuple[str, float, str]]:
@@ -98,22 +104,11 @@ class Pipeline:
         p.fetch_error = next((fetched.get(f"!{u}") for u, _, _ in cands if fetched.get(f"!{u}")), None)
         return p
 
-    # ---- agent --------------------------------------------------------------------------------------
-    async def run_agent(self, r: Retailer, spec: ProductSpec, pincode: str | None, p: Pick, emit: Emit,
-                        not_after: float) -> AgentOutcome | None:
-        search_first = p.url is None or p.score < 0.5
-        start_url = r.home if search_first else p.url
-        if search_first:
-            mode = "search"
-        elif (p.info or {}).get("listed_price") is None:
-            mode = "full"
-        else:
-            mode = "offers"
-        goal = agent_goal(r, spec.label(), pincode, mode=mode)
+    # ---- agents -------------------------------------------------------------------------------------
+    async def _agent(self, r: Retailer, url: str, goal: str, emit: Emit, deadline: float) -> AgentOutcome:
         await emit({"type": "retailer", "retailer": r.key, "stage": "waiting for a TinyFish browser"})
         async with self.agent_sem:
-            left = not_after - time.monotonic()
-            if left < 40:
+            if deadline < 20:
                 return AgentOutcome(status="SKIPPED", error="all TinyFish browsers were busy")
             await emit({"type": "retailer", "retailer": r.key, "stage": "TinyFish agent opening the page"})
 
@@ -121,12 +116,24 @@ class Pipeline:
                 if e.get("type") == "PROGRESS":
                     await emit({"type": "retailer", "retailer": r.key, "stage": str(e.get("purpose") or "")[:80]})
 
-            return await self.tf.agent(start_url, goal, output_schema=AGENT_SCHEMA, stealth=True,
-                                       deadline_s=min(self.agent_deadline, left), on_event=on_ev)
+            return await self.tf.agent(url, goal, output_schema=AGENT_SCHEMA, stealth=True, deadline_s=deadline,
+                                       on_event=on_ev)
+
+    async def price_agent(self, r: Retailer, spec: ProductSpec, cands, emit: Emit,
+                          not_after: float) -> tuple[AgentOutcome, str, str]:
+        """Stage 1: read only the price. Start on the best search hit, else on the site's search results."""
+        best = cands[0] if isinstance(cands, list) and cands else None
+        if best and best[1] >= 0.5:
+            start, mode = best[0], "price"
+        else:
+            start, mode = r.search_page(spec.label()), "search"
+        left = min(self.agent_deadline, not_after - time.monotonic())
+        out = await self._agent(r, start, agent_goal(r, spec.label(), None, mode=mode), emit, left)
+        return out, start, mode
 
     # ---- combine fetch + agent into one result (pure: easy to test) ----------------------------------
     def build(self, r: Retailer, spec: ProductSpec, p: Pick, agent: AgentOutcome | None, *,
-              final: bool) -> RetailerResult:
+              final: bool, offers_done: bool = False) -> RetailerResult:
         ev = Evidence(sources=["search"] + (["fetch"] if p.info else []) + (["agent"] if agent else []))
         if p.search_error:
             ev.raw_snippets.append(f"search error: {p.search_error}")
@@ -180,12 +187,12 @@ class Pipeline:
             delivery, for_pin = info["delivery"], False
 
         offers: list[Offer] = []
-        if good:
+        if good and offers_done:
             for o in (res.get("offers") or [])[:25]:
                 text = f"{o.get('title', '')}: {o.get('conditions_text', '')}".strip(": ")
                 if text:
                     offers.append(parse_offer(text))
-        else:
+        if not offers:
             for snip in info.get("offer_snippets", [])[:6]:
                 if re.search(r"₹|%", snip):
                     o = parse_offer(snip)
@@ -198,7 +205,7 @@ class Pipeline:
                              discount_pct=discount_pct(mrp, listed), price_range=list(rng) if rng else None,
                              seller=seller, is_retailer_own_seller=own, availability=availability,
                              delivery_estimate=delivery, delivery_for_pincode=for_pin, offers=offers,
-                             offers_read=good, match_confidence=conf, product_url=product_url)
+                             offers_read=good and offers_done, match_confidence=conf, product_url=product_url)
 
         blocked = a_status == "blocked"
         # ---- status, in priority order ----
@@ -217,7 +224,7 @@ class Pipeline:
         elif listed is None:
             out.status = "failed"
             if agent and agent.status == "TIMEOUT":
-                out.reason = f"No price within {int(self.agent_deadline)} s."
+                out.reason = f"The page did not show a price within {int(self.agent_deadline)} s."
             elif agent and agent.status not in ("COMPLETED",):
                 out.reason = f"Reading the page failed ({agent.error or agent.status.lower()})."
             elif p.fetch_error:
@@ -227,18 +234,10 @@ class Pipeline:
         elif conf < MIN_CONFIDENCE:
             out.status, out.reason = "low_confidence", f"Might not be the exact product: {why or 'title differs'}."
         if out.status == "ok" and not good:
-            if not final:
-                out.reason = "Bank offers: TinyFish agent still reading."
-            elif blocked:
-                out.reason = "Bank offers not read: CAPTCHA shown (reported, not bypassed)."
-            elif agent and agent.status == "TIMEOUT":
-                out.reason = f"Bank offers timed out ({int(self.agent_deadline)} s)."
-            elif agent and agent.status == "SKIPPED":
-                out.reason = "Bank offers skipped: TinyFish browsers busy."
-            elif not agent:
-                out.reason = "Bank offers not read (agent off)."
-            else:
-                out.reason = "Bank offers could not be read."
+            if blocked:
+                out.reason = "Price read without the browser: the live page showed a bot check (reported, not bypassed)."
+            elif agent and agent.status not in ("COMPLETED",):
+                out.reason = "Price read from the page text; the live page did not load in time."
         return out
 
     # ---- whole check --------------------------------------------------------------------------------
@@ -250,7 +249,7 @@ class Pipeline:
         self.store.save_run(run)
         await emit({"type": "start", "run_id": run.run_id, "retailers": ORDER})
 
-        cache_keys = {k: f"res:{k}:{spec.key()}:{pincode or '-'}" for k in ORDER}
+        cache_keys = {k: f"res:{k}:{spec.key()}" for k in ORDER}
         results: dict[str, RetailerResult] = {}
         for k in ORDER:
             hit = self.store.cache_get(cache_keys[k])
@@ -258,75 +257,22 @@ class Pipeline:
                 rr = RetailerResult.model_validate(hit)
                 rr.cached = True
                 rr.evidence.sources.append("cache")
+                if rr.delivery_for_pincode:   # someone else's pincode: never reuse it
+                    rr.delivery_estimate, rr.delivery_for_pincode = None, None
                 results[k] = rr
                 await emit({"type": "result", "retailer": k, "status": rr.status, "cached": True})
         todo = [k for k in ORDER if k not in results]
 
-        picks: dict[str, Pick] = {}
         if todo:
-            for k in todo:
-                await emit({"type": "retailer", "retailer": k, "stage": "TinySearch: finding the product page"})
-            cands_list = await asyncio.gather(*(self.discover(RETAILERS[k], spec) for k in todo),
-                                              return_exceptions=True)
-            cands = dict(zip(todo, cands_list))
-            urls = [u for k in todo if not isinstance(cands[k], Exception) for u, _, _ in cands[k][:2]]
-            fetched: dict = {}
-            if urls:
-                for k in todo:
-                    await emit({"type": "retailer", "retailer": k, "stage": "TinyFetch: reading the page"})
-                try:
-                    f = await self.tf.fetch(urls[:10])
-                    for page in f.get("results", []):
-                        fetched[page.get("url")] = page
-                    for err in f.get("errors", []):
-                        fetched[f"!{err.get('url')}"] = err.get("error")
-                except TinyFishError as e:
-                    log.warning("fetch failed: %s", e)
-            for k in todo:
-                picks[k] = self.pick(RETAILERS[k], spec, fetched, cands[k])
-                results[k] = self.build(RETAILERS[k], spec, picks[k], None, final=not self.use_agent)
-                await emit({"type": "result", "retailer": k, "status": results[k].status, "phase": "quick"})
-
+            await self.stage_prices(spec, todo, results, cache_keys, emit, t0)
         self._finish(run, results, cards)
-        run.state = "running" if (todo and self.use_agent) else "done"
+        run.state = "running"
         self.store.save_run(run)
         await emit({"type": "preliminary", "run_id": run.run_id})
 
-        if todo and self.use_agent:
-            not_after = t0 + self.total_budget
-
-            def priority(k: str) -> tuple:
-                rr = results[k]
-                return (rr.listed_price is not None, rr.listed_price or 10**9)
-
-            async def one(k: str) -> None:
-                r = RETAILERS[k]
-                try:
-                    agent = await self.run_agent(r, spec, pincode, picks[k], emit, not_after)
-                    rr = self.build(r, spec, picks[k], agent, final=True)
-                except Exception as e:   # never lose a retailer silently
-                    log.exception("retailer %s crashed", k)
-                    rr = results[k].model_copy(deep=True)
-                    if rr.status == "pending":
-                        rr.status = "failed"
-                    rr.reason = f"Internal error while reading the page ({type(e).__name__})."
-                results[k] = rr
-                if rr.status in ("ok", "out_of_stock", "not_found", "low_confidence") and rr.offers_read:
-                    self.store.cache_put(cache_keys[k], rr.model_dump(), CACHE_TTL)
-                self._finish(run, results, cards)
-                self.store.save_run(run)
-                await emit({"type": "result", "retailer": k, "status": rr.status, "phase": "final"})
-
-            # Asking in priority order means the semaphore hands out browsers in that order.
-            tasks = []
-            for k in sorted(todo, key=priority):
-                tasks.append(asyncio.create_task(one(k)))
-                await asyncio.sleep(0)
-            await asyncio.gather(*tasks)
-
+        if self.use_agent:
+            await self.stage_extras(run, results, cards, pincode, cache_keys, emit, t0)
         self._finish(run, results, cards)
-        if todo and self.use_agent and pincode:
-            await self.delivery_for_winner(run, results, cards, pincode, emit, t0 + self.total_budget)
         await emit({"type": "verifying"})
         await self.verify(run)
         run.finished_at = now_ist()
@@ -336,28 +282,127 @@ class Pipeline:
         await emit({"type": "done", "run_id": run.run_id})
         return run
 
+    async def stage_prices(self, spec, todo, results, cache_keys, emit, t0) -> None:
+        for k in todo:
+            await emit({"type": "retailer", "retailer": k, "stage": "TinySearch: finding the product page"})
+        cands_list = await asyncio.gather(*(self.discover(RETAILERS[k], spec) for k in todo), return_exceptions=True)
+        cands = dict(zip(todo, cands_list))
+        urls = [u for k in todo if not isinstance(cands[k], Exception) for u, _, _ in cands[k][:2]]
+        fetched: dict = {}
+
+        async def do_fetch() -> None:
+            if not urls:
+                return
+            try:
+                f = await self.tf.fetch(urls[:10])
+                for page in f.get("results", []):
+                    fetched[page.get("url")] = page
+                for err in f.get("errors", []):
+                    fetched[f"!{err.get('url')}"] = err.get("error")
+            except TinyFishError as e:
+                log.warning("fetch failed: %s", e)
+
+        tasks = {}
+        if self.use_agent:   # every retailer gets its own browser at the same time
+            for k in todo:
+                tasks[k] = asyncio.create_task(self.price_agent(RETAILERS[k], spec, cands[k], emit,
+                                                                t0 + self.agent_deadline + 15))
+                await asyncio.sleep(0)
+        await do_fetch()
+        picks = {k: self.pick(RETAILERS[k], spec, fetched, cands[k]) for k in todo}
+        if tasks:
+            left = t0 + self.soft_wait - time.monotonic()
+            if left > 0:
+                await asyncio.wait(list(tasks.values()), timeout=left)
+            for k, t in tasks.items():
+                p = picks[k]
+                settled = p.info and (p.info.get("listed_price") or p.info.get("availability") == "out_of_stock")
+                if not t.done() and settled and p.score >= MIN_CONFIDENCE:
+                    t.cancel()   # the page text already has the price: don't keep the person waiting
+            slow = [t for t in tasks.values() if not t.done()]
+            if slow:
+                await asyncio.wait(slow)   # each agent stops at its own deadline
+        for k in todo:
+            r = RETAILERS[k]
+            out, start, mode, dropped = None, None, None, False
+            if k in tasks:
+                t = tasks[k]
+                if t.cancelled():
+                    dropped = True
+                elif t.exception() is not None:   # never lose a retailer silently
+                    log.error("price agent for %s crashed", k, exc_info=t.exception())
+                else:
+                    out, start, mode = t.result()
+            p = picks[k]
+            res = out.result if out and out.status == "COMPLETED" and isinstance(out.result, dict) else {}
+            if mode == "price" and str(res.get("status") or "").lower() in ("ok", "out_of_stock", "not_found"):
+                p.url = start        # the agent judged the page it was given
+                page = fetched.get(start)
+                p.info = parse_fetch_page(page, r) if page else None
+            try:
+                rr = self.build(r, spec, p, out, final=True)
+                if dropped:
+                    rr.evidence.raw_snippets.append("agent stopped: the page text already had the price")
+            except Exception as e:
+                log.exception("retailer %s crashed", k)
+                rr = RetailerResult(retailer=k, retailer_label=r.label, status="failed", retrieved_at=now_ist(),
+                                    reason=f"Internal error while reading the page ({type(e).__name__}).")
+            results[k] = rr
+            if rr.status in ("ok", "out_of_stock", "not_found", "low_confidence"):
+                self.store.cache_put(cache_keys[k], rr.model_dump(), CACHE_TTL)
+            await emit({"type": "result", "retailer": k, "status": rr.status, "phase": "price"})
+
+    async def stage_extras(self, run, results, cards, pincode, cache_keys, emit, t0) -> None:
+        """Bank offers (only with saved cards) on the cheapest stores, and the delivery date on the winner."""
+        not_after = time.monotonic() + self.offers_deadline + 15
+        jobs = []
+        if cards:
+            priced = sorted((r for r in results.values() if r.status in ("ok", "low_confidence") and r.listed_price
+                             and r.product_url and not r.offers_read), key=lambda r: r.listed_price)
+            for rr in priced[:2]:   # the two cheapest: an offer rarely beats a bigger gap
+                jobs.append(self.offers_for(run.spec, rr, cache_keys[rr.retailer], emit, not_after))
+        if pincode:
+            jobs.append(self.delivery_for_winner(run, results, cards, pincode, emit, not_after))
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def offers_for(self, spec, rr: RetailerResult, cache_key: str, emit, not_after) -> None:
+        r = RETAILERS[rr.retailer]
+        out = await self._agent(r, rr.product_url, agent_goal(r, spec.label(), None, mode="offers"), emit,
+                                min(self.offers_deadline, not_after - time.monotonic()))
+        res = out.result if out.status == "COMPLETED" and isinstance(out.result, dict) else {}
+        rr.evidence.raw_snippets.append(f"offers run {out.status.lower()} in {out.seconds}s, {out.steps} steps")
+        if out.run_id:
+            rr.evidence.sources.append("agent")
+        if str(res.get("status") or "").lower() != "ok":
+            rr.reason = "Bank offers could not be read this time." if not res else rr.reason
+            return
+        rr.offers = []
+        for o in (res.get("offers") or [])[:25]:
+            text = f"{o.get('title', '')}: {o.get('conditions_text', '')}".strip(": ")
+            if text:
+                rr.offers.append(parse_offer(text))
+        rr.offers_read = True
+        again = parse_inr(res.get("selling_price_text"))
+        if again and again != rr.listed_price:
+            rr.evidence.raw_snippets.append(f"The offers run saw {inr(again)} (price run saw {inr(rr.listed_price)}).")
+        self.store.cache_put(cache_key, rr.model_dump(), CACHE_TTL)
+        await emit({"type": "result", "retailer": rr.retailer, "status": rr.status, "phase": "offers"})
+
     async def delivery_for_winner(self, run, results, cards, pincode, emit, not_after) -> None:
-        """One short TinyFish run: delivery date for the user's pincode, only on the recommended retailer."""
+        """One short TinyFish run: delivery date for the user's pincode, only on the cheapest store."""
         k = run.recommendation.lowest_effective
         if not k or results[k].delivery_for_pincode or not results[k].product_url:
             return
         r = RETAILERS[k]
-        await emit({"type": "retailer", "retailer": k, "stage": f"TinyFish agent: delivery to {pincode}"})
-        async with self.agent_sem:
-            left = not_after - time.monotonic()
-            if left < 30:
-                results[k].evidence.raw_snippets.append("delivery run skipped: time budget used")
-                return
-            o = await self.tf.agent(results[k].product_url, agent_goal(r, run.spec.label(), pincode, mode="delivery"),
-                                    output_schema=AGENT_SCHEMA, deadline_s=min(60, left))
+        o = await self._agent(r, results[k].product_url, agent_goal(r, run.spec.label(), pincode, mode="delivery"),
+                              emit, min(60, not_after - time.monotonic()))
         res = o.result if o.status == "COMPLETED" and isinstance(o.result, dict) else {}
         d = str(res.get("delivery_text") or "").strip()
         rr = results[k]
         rr.evidence.raw_snippets.append(f"delivery run {o.status.lower()} in {o.seconds}s")
         if d and res.get("pincode_applied") and _DATEISH.search(d):
             rr.delivery_estimate, rr.delivery_for_pincode = d[:80], True
-        self._finish(run, results, cards)
-        self.store.save_run(run)
         await emit({"type": "result", "retailer": k, "status": rr.status, "phase": "delivery"})
 
     @staticmethod
@@ -434,8 +479,6 @@ def rank(run: PriceCheckRun) -> Recommendation:
         rec.tradeoffs.append(f"{w.retailer_label} shows a price range ({inr(w.price_range[0])}–{inr(w.price_range[1])}).")
     if w.effective_label:
         rec.tradeoffs.append(f"The {w.retailer_label} price applies only {w.effective_label}.")
-    if not w.offers_read:
-        rec.tradeoffs.append(f"{w.retailer_label} bank offers were not read, so its price may be lower still.")
     if run.budget:
         rec.over_budget = [r.retailer for r in good if (r.effective_price or r.listed_price) > run.budget]
     for c in run.cards:   # card optimiser: best price per saved card
@@ -445,7 +488,8 @@ def rank(run: PriceCheckRun) -> Recommendation:
             if eff is not None and (best is None or eff < best[0]):
                 best = (eff, r)
         if best and best[0] < best[1].listed_price:
-            rec.card_tips.append(f"Use your {c.bank} {c.type} card on {best[1].retailer_label}: {inr(best[0])}")
+            rec.card_tips.append(f"{c.bank} {c.type}: {best[1].retailer_label} {inr(best[0])} "
+                                 f"(save {inr(best[1].listed_price - best[0])})")
     return rec
 
 

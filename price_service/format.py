@@ -43,63 +43,92 @@ def all_unreachable(run: PriceCheckRun) -> bool:
     return bool(run.results) and all(r.status in ("failed", "blocked") and not r.listed_price for r in run.results)
 
 
-def _line(r: RetailerResult) -> str:
-    head = f"{ICON.get(r.status, '•')} *{r.retailer_label}*"
+SHORT = {"amazon": "Amazon", "flipkart": "Flipkart", "croma": "Croma", "reliance": "Reliance"}
+WORD = {"out_of_stock": "out of stock", "not_found": "not listed", "blocked": "bot check", "failed": "couldn't open",
+        "pending": "checking…"}
+
+
+def _cell(r: RetailerResult) -> str:
     if r.status in ("ok", "low_confidence") and r.listed_price:
-        parts = [inr(r.listed_price)]
-        if r.effective_price and r.effective_price < r.listed_price:
-            parts.append(f"→ *{inr(r.effective_price)}* with card")
-        bits = []
-        if r.seller and not r.is_retailer_own_seller:
-            bits.append(f"seller {r.seller[:22]}")
-        if r.delivery_estimate:
-            bits.append(f"delivery {r.delivery_estimate[:24]}" + ("" if r.delivery_for_pincode else "*"))
-        if r.status == "low_confidence":
-            bits.append("unsure match")
-        if not r.offers_read:
-            bits.append("offers not read")
-        return f"{head}: {' '.join(parts)}" + (f" ({'; '.join(bits)})" if bits else "")
-    if r.status == "out_of_stock":
-        return f"{head}: out of stock"
-    return f"{head}: {friendly_reason(r)}"
+        return inr(r.listed_price) + (" (check)" if r.status == "low_confidence" else "")
+    return WORD.get(r.status, "n/a")
 
 
-def whatsapp_summary(run: PriceCheckRun, results_url: str) -> str:
+def _order(r: RetailerResult) -> tuple:
+    priced = r.status in ("ok", "low_confidence") and r.listed_price
+    rank = {"ok": 0, "low_confidence": 1, "out_of_stock": 2, "not_found": 3, "blocked": 4, "failed": 5}
+    return (0 if priced else 1, r.listed_price or 0, rank.get(r.status, 6))
+
+
+def clock(iso: str | None) -> str:
+    """'2026-12-14T13:38:05+05:30' -> '1:38 PM'."""
+    try:
+        h, m = int(iso[11:13]), iso[14:16]
+    except (TypeError, ValueError):
+        return ""
+    return f"{(h % 12) or 12}:{m} {'AM' if h < 12 else 'PM'}"
+
+
+def price_table(run: PriceCheckRun) -> str:
+    """Aligned in WhatsApp's monospace block."""
+    rows = [f"{SHORT.get(r.retailer, r.retailer_label):<9} {_cell(r)}" for r in sorted(run.results, key=_order)]
+    return "```\n" + "\n".join(rows) + "\n```"
+
+
+def whatsapp_summary(run: PriceCheckRun, results_url: str, next_step: str = "") -> str:
+    label = run.spec.label()
     if all_unreachable(run):
-        return (f"*{run.spec.label()}*\n😕 I couldn't reach Amazon.in, Flipkart, Croma or Reliance Digital just now. "
-                "Please try again in a few minutes.")
+        return f"*{label}*\n\n{price_table(run)}\n\nI couldn't reach the stores just now. Please try again in a few minutes."
     rec = run.recommendation
     by = {r.retailer: r for r in run.results}
-    lines = [f"*{run.spec.label()}*" + (f" · pincode {run.pincode}" if run.pincode else "")]
-    lines += [_line(r) for r in run.results]
+    lines = [f"*{label}*", "", price_table(run), ""]
     if rec.lowest_effective:
         w = by[rec.lowest_effective]
         price = w.effective_price or w.listed_price
-        lines.append("")
-        lines.append(f"🏆 *Best: {w.retailer_label} at {inr(price)}*" + (f" ({w.effective_label})" if w.effective_label else ""))
-        if w.basis and w.effective_price and w.effective_price < (w.listed_price or 0):
-            lines.append(w.basis[:160])
-        for t in rec.tradeoffs[:2]:
-            lines.append(f"• {t[:120]}")
-        if rec.lowest_listed and rec.lowest_listed != rec.lowest_effective:
-            l = by[rec.lowest_listed]
-            lines.append(f"Lowest listed: {l.retailer_label} {inr(l.listed_price)}")
-        for tip in rec.card_tips[:2]:
-            lines.append(f"💳 {tip}")
+        lines.append(f"🏆 *Best: {w.retailer_label}, {inr(price)}*")
+        if w.effective_label and w.effective_price and w.effective_price < (w.listed_price or 0):
+            lines.append(f"💳 {w.effective_label}")
+        if w.is_retailer_own_seller is False and w.seller:
+            lines.append(f"Sold by {w.seller[:30]}, not {w.retailer_label}")
         if w.product_url:
-            lines.append(f"Buy here → {w.product_url}")
+            lines.append(w.product_url)
     else:
-        lines.append("")
-        lines.append("None of the four stores showed a price for this exact product right now.")
-    if any(r.delivery_estimate and not r.delivery_for_pincode for r in run.results):
-        lines.append("*delivery for the site's default location, not your pincode")
-    when = (run.finished_at or run.started_at)[11:16]
-    lines.append(f"Checked {when} IST · full table & all links: {results_url}")
-    text = "\n".join(lines)
-    if len(text) > 1200:   # keep the essentials if it ever runs long
-        keep = lines[: 1 + len(run.results)] + ["", lines[-1]]
-        text = "\n".join(keep)[:1200]
-    return text
+        lines.append("None of the stores has this exact product in stock right now.")
+    lines.append("")
+    if next_step:
+        lines.append(next_step)
+    lines.append(f"All prices and links: {results_url}")
+    lines.append(f"Checked at {clock(run.finished_at or run.started_at)}")
+    return "\n".join(lines)[:1500]
+
+
+def followup(prev: PriceCheckRun, run: PriceCheckRun, *, had_cards: bool, pincode: str | None) -> str:
+    """The short second message after offers/delivery were read. Empty when there is nothing new to say."""
+    by = {r.retailer: r for r in run.results}
+    rec, lines = run.recommendation, []
+    if had_cards:
+        if rec.card_tips:
+            lines.append("💳 *Card offers*")
+            lines += [t for t in rec.card_tips[:3]]
+        elif any(r.offers_read for r in run.results):
+            lines.append("💳 No bank offers for your cards on this one.")
+        else:
+            lines.append("💳 I couldn't read the card offers this time.")
+    if rec.lowest_effective and rec.lowest_effective != prev.recommendation.lowest_effective:
+        w = by[rec.lowest_effective]
+        lines.append(f"🏆 With offers, the best is now *{w.retailer_label}, {inr(w.effective_price or w.listed_price)}*")
+        if w.product_url:
+            lines.append(w.product_url)
+    if pincode and rec.lowest_effective:
+        w = by[rec.lowest_effective]
+        if w.delivery_for_pincode and w.delivery_estimate:
+            lines.append(f"🚚 Delivery to {pincode}: {w.delivery_estimate[:40]} ({w.retailer_label})")
+        else:
+            lines.append(f"🚚 {w.retailer_label} didn't show a delivery date for {pincode}.")
+    note = rec.verify_note or ""
+    if note.startswith("Price moved"):
+        lines.append("⚠️ " + note)
+    return "\n".join(lines)
 
 
 CSV_FIELDS = ["retailer", "status", "reason", "listed_title", "listed_price", "mrp", "discount_pct", "effective_price",

@@ -311,10 +311,10 @@ def render_page(run: PriceCheckRun | None, run_id: str, stages: dict[str, str]) 
     if run is None:
         live = ('<div id="live" data-state="error"><div class="notice"><h1>This check was not found</h1>'
                 '<p>The link may be old: checks are kept for 30 days. Send the product again on WhatsApp.</p></div></div>')
-        title = "DealDost: check not found"
+        title = "DealMate: check not found"
     else:
         live = f'<div id="live" data-state="{_e(run.state)}">{render_live(run, stages)}</div>'
-        title = f"DealDost: {run.spec.label()} prices"
+        title = f"DealMate: {run.spec.label()} prices"
     rid = _e(run_id)
     return f"""<!doctype html>
 <html lang="en">
@@ -328,13 +328,13 @@ def render_page(run: PriceCheckRun | None, run_id: str, stages: dict[str, str]) 
 </head>
 <body data-run="{rid}">
 <header class="bar"><div class="container">
-<a class="wordmark" href="/" aria-label="DealDost home">DealDost</a>
+<a class="wordmark" href="/" aria-label="DealMate home">DealMate</a>
 <nav class="exports" aria-label="Download"><a class="btn" href="/r/{rid}.csv">CSV</a><a class="btn" href="/r/{rid}.json">JSON</a></nav>
 </div></header>
 <main class="container">{live}</main>
 <footer><div class="container">
 <p>Prices are informational and time-stamped: confirm on the retailer’s page before buying.</p>
-<p class="muted">Every price was read live from the retailer’s page by TinyFish web agents (TinySearch, TinyFetch and TinyAgent). DealDost never logs in, adds to cart or buys for you.</p>
+<p class="muted">Every price was read live from the retailer’s page by TinyFish web agents (TinySearch, TinyFetch and TinyAgent). DealMate never logs in, adds to cart or buys for you.</p>
 </div></footer>
 <script>{SCRIPT}</script>
 </body>

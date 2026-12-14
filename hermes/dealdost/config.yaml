@@ -1,7 +1,7 @@
 _config_version: 54
 # Hermes profile "dealdost": a customer-facing WhatsApp bot whose only tools are DealDost's MCP tools.
 model:
-  default: "deepseek/deepseek-v4-flash-0731"
+  default: "anthropic/claude-haiku-5.5"
   provider: "openrouter"
 
 mcp_servers:

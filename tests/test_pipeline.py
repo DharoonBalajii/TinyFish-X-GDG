@@ -57,7 +57,7 @@ class FakeTF:
 
 @pytest.mark.asyncio
 async def test_one_failed_retailer_does_not_stop_the_others(tmp_path):
-    pipe = Pipeline(FakeTF(fail_search_for="croma.com"), Store(tmp_path / "t.db"), agent_slots=2, agent_deadline=5)
+    pipe = Pipeline(FakeTF(fail_search_for="croma.com"), Store(tmp_path / "t.db"), agent_slots=4, agent_deadline=30)
     run = await pipe.run("test:1", SPEC, None, [Card(bank="HDFC", type="credit")])
     by = {r.retailer: r for r in run.results}
     assert [r.retailer for r in run.results] == ["amazon", "flipkart", "croma", "reliance"]
@@ -65,7 +65,7 @@ async def test_one_failed_retailer_does_not_stop_the_others(tmp_path):
     assert by["amazon"].status == "ok" and by["amazon"].effective_price == 38000 and by["amazon"].offers_read
     # Flipkart's agent hit a CAPTCHA, but Fetch had the price: shown, with offers marked not read.
     assert by["flipkart"].status == "ok" and by["flipkart"].listed_price == 41000 and not by["flipkart"].offers_read
-    assert "CAPTCHA" in by["flipkart"].reason
+    assert "bot check" in by["flipkart"].reason
     assert by["reliance"].status == "ok" and by["reliance"].listed_price == 42000
     assert run.recommendation.lowest_effective == "amazon"
     assert run.state == "done"

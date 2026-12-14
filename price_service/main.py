@@ -37,9 +37,10 @@ dd = DealDost(S)
 mcp = MCPServer(
     name="dealdost",
     instructions=(
-        "DealDost checks live gadget prices on Amazon.in, Flipkart, Croma and Reliance Digital using TinyFish "
+        "DealMate checks live gadget prices on Amazon.in, Flipkart, Croma and Reliance Digital using TinyFish "
         "web agents. Always pass chat_id (any value; it is replaced with the real sender). Never compute prices "
-        "yourself: repeat the summary the tools return."
+        "yourself. When a tool returns `reply`, `question` or `message`, send that text exactly as written and "
+        "nothing else."
     ),
 )
 
@@ -78,8 +79,9 @@ async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None =
     - {needs_clarification, question, asking, options}: send `question` to the user exactly as written. When they
       reply with a number, use options[number-1] as the value for `asking`; then call check_price again with ALL
       the details so far plus that one. "Any colour" means colour="any".
-    - {summary, results_url}: send the summary exactly as written.
-    - {message}: send the message."""
+    - {reply}: send `reply` exactly as written, with nothing added before or after. (The user already got a
+      short "Checking…" message, so don't write one yourself.)
+    - {message}: send the message exactly as written."""
     res = await dd.check_price(chat_id, brand, model, ram_gb, storage_gb, colour, pincode, budget, size)
     return json.dumps(res, ensure_ascii=False)
 
@@ -89,7 +91,7 @@ async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None =
 async def check_link(chat_id: str, url: str, pincode: str | None = None, budget: str | None = None) -> str:
     """The user sent a product link (Amazon, Flipkart, Croma, Reliance Digital or any other store).
     Reads the product from the page and compares all four stores. Returns the same shapes as check_price
-    (a summary, a question with options, or a message); handle them the same way."""
+    (a reply, a question with options, or a message); handle them the same way."""
     return json.dumps(await dd.check_link(chat_id, url, pincode, budget), ensure_ascii=False)
 
 
@@ -217,8 +219,8 @@ def _public_json(raw: str) -> dict:
 
 @web.get("/", response_class=HTMLResponse)
 async def home():
-    return HTMLResponse("<!doctype html><meta charset=utf-8><title>DealDost</title><p style='font-family:system-ui;"
-                        "padding:2rem'>DealDost: live gadget prices on WhatsApp, read by TinyFish web agents.",
+    return HTMLResponse("<!doctype html><meta charset=utf-8><title>DealMate</title><p style='font-family:system-ui;"
+                        "padding:2rem'>DealMate: live gadget prices on WhatsApp, read by TinyFish web agents.",
                         headers=SEC_HEADERS)
 
 
@@ -351,10 +353,16 @@ async def main() -> None:
     pub = uvicorn.Server(uvicorn.Config(web, host=S.web_host, port=S.web_port, log_level="warning",
                                         proxy_headers=True, forwarded_allow_ips="127.0.0.1"))
     log.info("DealDost up: MCP on %s:%d, web on %s:%d", S.mcp_host, S.mcp_port, S.web_host, S.web_port)
+    servers = [priv.serve(), pub.serve()]
+    if S.admin_password:   # private operator page, 127.0.0.1 only (nginx publishes it with a password)
+        from .admin import admin_app
+        adm = uvicorn.Server(uvicorn.Config(admin_app(dd, S.admin_password), host="127.0.0.1", port=S.admin_port,
+                                            log_level="warning", proxy_headers=False))
+        servers.append(adm.serve())
     watcher = asyncio.create_task(tunnel_watch())
     sweeper = asyncio.create_task(daily_sweep_loop())
     try:
-        await asyncio.gather(priv.serve(), pub.serve())
+        await asyncio.gather(*servers)
     finally:
         watcher.cancel()
         sweeper.cancel()
