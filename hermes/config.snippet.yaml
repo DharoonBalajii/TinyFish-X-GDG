@@ -1,0 +1,10 @@
+# Add under mcp_servers: in the DealDost Hermes profile's config.yaml.
+# The secret is read from that profile's .env (DEALDOST_MCP_SECRET), never written here.
+mcp_servers:
+  dealdost:
+    url: "http://127.0.0.1:8765/mcp"
+    headers:
+      X-DealDost-Secret: "${DEALDOST_MCP_SECRET}"
+    timeout: 180
+    connect_timeout: 10
+    supports_parallel_tool_calls: false

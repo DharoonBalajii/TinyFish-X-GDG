@@ -1,0 +1,5 @@
+name: dealdost_identity
+version: 0.1.0
+description: Stamps the real messaging sender onto DealDost MCP tool calls so the model cannot pass another user's chat_id.
+provides_hooks:
+  - pre_tool_call
