@@ -17,9 +17,16 @@ It can also watch a product: TinyMonitor re-reads the page every morning at 10:0
 | | Link | Scan |
 | --- | --- | --- |
 | **Chat with DealMate on WhatsApp**: say "hi", answer two quick questions, then send any gadget name, e.g. *iPhone 16* | [wa.me/916385233509](https://wa.me/916385233509?text=hi) (+91 63852 33509) | <img src="docs/qr/whatsapp.png" width="160" alt="QR code that opens a WhatsApp chat with DealMate"> |
-| **Website** | [dhelix.site](https://dhelix.site) | <img src="docs/qr/website.png" width="120" alt="QR code for dhelix.site"> |
+| **Landing page** (the source is in [`landing page/`](landing%20page/README.md)) | [dhelix.site](https://dhelix.site) | <img src="docs/qr/website.png" width="120" alt="QR code for dhelix.site"> |
 | **Live dashboard**: every check, alert and store status, with CSV and JSON downloads, open and read-only; people are anonymised | [dhelix.site/admin](https://dhelix.site/admin/) | <img src="docs/qr/dashboard.png" width="120" alt="QR code for the DealMate dashboard"> |
 | **Sample results page**: a real check (Apple iPhone 16 128GB black, read live on 14 Dec 2026, 2:50 PM IST). Prices are as of that time | [dhelix.site/r/48b86d03…](https://dhelix.site/r/48b86d0336904ba9926e3cda20628e10) | |
+
+More links:
+- [Terms and Conditions](https://dhelix.site/terms.html)
+- [Privacy Policy](https://dhelix.site/privacy.html)
+- [Source code](https://github.com/DharoonBalajii/TinyFish-X-GDG)
+
+QR images are in [`docs/qr/`](docs/qr). The landing page shows the same WhatsApp chat as a QR code at the bottom of the page.
 
 A check takes about a minute, because TinyFish browser agents open all four stores live. Price alerts arrive at 10 AM IST. Send `/forget` to delete everything DealMate stored about you.
 
