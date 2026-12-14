@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="120" height="120" role="img" aria-label="DealMate">
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#298AFF"/>
+      <stop offset="1" stop-color="#104BE9"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#blue)" d="M2 12A10 10 0 0 1 12 2h14a20 20 0 0 1 0 40H15l-9 5a2.7 2.7 0 0 1-4-2.4Z"/>
+  <path d="M12.5 30.5V14L23 25l10.5-11v16.5" fill="none" stroke="white" stroke-width="5.6" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>
