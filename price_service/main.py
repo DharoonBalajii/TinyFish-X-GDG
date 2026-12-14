@@ -62,15 +62,22 @@ def safe(fn):
 @mcp.tool()
 @safe
 async def check_price(chat_id: str, brand: str, model: str, ram_gb: str | None = None, storage_gb: str | None = None,
-                      colour: str | None = None, pincode: str | None = None, budget: str | None = None) -> str:
+                      colour: str | None = None, size: str | None = None, pincode: str | None = None,
+                      budget: str | None = None) -> str:
     """Check the live price of one exact product on Amazon.in, Flipkart, Croma and Reliance Digital.
 
-    brand: e.g. "Apple". model: e.g. "iPhone 16" (no storage in it if you pass storage_gb).
-    storage_gb / ram_gb: e.g. "128" or "1TB". colour: optional. pincode: only if the user gives a new one
-    (the saved one is used otherwise). budget: optional max price in rupees.
-    Returns JSON: either {needs_clarification, question} (ask the user that question) or {summary, results_url}.
-    Send the summary to the user as it is."""
-    res = await dd.check_price(chat_id, brand, model, ram_gb, storage_gb, colour, pincode, budget)
+    Pass every detail the user has given so far in this conversation (keep earlier answers on each call).
+    brand: e.g. "Apple". model: e.g. "iPhone 16". storage_gb / ram_gb: e.g. "128", "1TB". colour: e.g. "Black",
+    or "any" if the user has no preference. size: screen or case size for TVs, monitors, watches (e.g. "55 inch").
+    pincode: only if the user gives a new one (the saved one is used otherwise). budget: optional max in rupees.
+
+    Returns JSON, one of:
+    - {needs_clarification, question, asking, options}: send `question` to the user exactly as written. When they
+      reply with a number, use options[number-1] as the value for `asking`; then call check_price again with ALL
+      the details so far plus that one. "Any colour" means colour="any".
+    - {summary, results_url}: send the summary exactly as written.
+    - {message}: send the message."""
+    res = await dd.check_price(chat_id, brand, model, ram_gb, storage_gb, colour, pincode, budget, size)
     return json.dumps(res, ensure_ascii=False)
 
 

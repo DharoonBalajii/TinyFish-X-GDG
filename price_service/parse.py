@@ -59,8 +59,18 @@ def normalise_colour(colour: str | None) -> str | None:
     return COLOUR_ALIASES.get(c, c)
 
 
+OTHER_WORDS = re.compile(
+    r"\b(tv|television|qled|oled tv|monitor|watch|smartwatch|band|buds|earbuds|earphones?|headphones?|headset|"
+    r"speaker|soundbar|home theatre|camera|projector|refrigerator|fridge|washing machine|air conditioner|ac|"
+    r"microwave|printer|router|console|playstation|xbox|power bank|trimmer|dryer)\b",
+    re.I,
+)
+
+
 def category(brand: str, model: str) -> str:
     text = f"{brand} {model}"
+    if OTHER_WORDS.search(model or ""):
+        return "other"
     if LAPTOP_WORDS.search(text):
         return "laptop"
     if PHONE_WORDS.search(text) or brand.lower() in {"apple", "samsung", "google", "oneplus", "xiaomi"}:
@@ -68,8 +78,14 @@ def category(brand: str, model: str) -> str:
     return "other"
 
 
+ANY = re.compile(r"^\s*(any|any colou?r|no preference|doesn'?t matter|don'?t care|whatever|anything)\s*$", re.I)
+
+
 def build_spec(brand: str, model: str, ram_gb=None, storage_gb=None, colour=None,
-               raw_query: str = "") -> ProductSpec | Clarification:
+               raw_query: str = "", need_colour: bool = False) -> ProductSpec | Clarification:
+    """need_colour: ask a phone's colour too (the WhatsApp flow). "any" as colour means no preference."""
+    if colour and ANY.match(str(colour)):
+        colour, need_colour = None, False
     brand = re.sub(r"\s+", " ", (brand or "").strip())
     model = re.sub(r"\s+", " ", (model or "").strip())
     if not model:
@@ -95,15 +111,19 @@ def build_spec(brand: str, model: str, ram_gb=None, storage_gb=None, colour=None
 
     cat = category(brand, model)
     missing: list[str] = []
+    if cat == "laptop" and ram is None:
+        missing.append("ram")            # laptops: RAM first, then storage
     if cat in {"phone", "laptop"} and storage is None:
         missing.append("storage")
-    if cat == "laptop" and ram is None:
-        missing.append("ram")
+    if cat == "phone" and need_colour and not colour:
+        missing.append("colour")
     if missing:
         name = f"{brand} {model}".strip()
-        if missing == ["storage"]:
+        if missing[0] == "colour":
+            q = f"Which colour for the {name}? (Or say *any colour*.)"
+        elif missing == ["storage"] or (missing[0] == "storage"):
             q = f"{name} comes in more than one storage size. Which one do you want (for example 128GB, 256GB, 512GB)?"
-        elif missing == ["ram"]:
+        elif missing[0] == "ram" and len(missing) == 1:
             q = f"Which RAM size for the {name} (for example 8GB, 16GB)?"
         else:
             q = f"{name} comes in several configurations. Which RAM and storage (for example 16GB RAM, 512GB SSD)?"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 import logging
 import time
@@ -15,7 +16,7 @@ from .format import whatsapp_summary
 from .models import Card, PriceCheckRun, ProductSpec
 from .normalise import inr, now_ist
 from .offers import detect_banks
-from .parse import Clarification, build_spec, valid_pincode
+from .parse import Clarification, category, build_spec, valid_pincode
 from .pipeline import Pipeline
 from .retailers import RETAILERS, agent_goal, AGENT_SCHEMA, parse_fetch_page
 from .security import CARD_REPLY, looks_like_card_number
@@ -25,6 +26,8 @@ from .normalise import parse_inr
 
 log = logging.getLogger("dealdost.service")
 
+
+from .variants import live_options, question as variant_question
 
 class RunEvents:
     """In-memory event log per run, for the live progress page (SSE)."""
@@ -148,14 +151,44 @@ class DealDost:
         return {"ok": True, "message": "Done. I deleted your pincode, cards, tracked products, alerts and past checks."}
 
     # ---- price check --------------------------------------------------------------------------------
+    async def _ask(self, dim: str, brand: str, model: str, fallback: str, missing: list[str]) -> dict:
+        """One question at a time, with options the four stores list right now (free TinySearch)."""
+        clean = re.sub(r"\s*\d+(?:\.\d+)?\s*(?:tb|gb)\b(?:\s*ram)?", "", model or "", flags=re.I).strip()
+        if not brand:
+            first = (clean.split() or [""])[0].lower()
+            brand = {"iphone": "Apple", "macbook": "Apple", "galaxy": "Samsung", "pixel": "Google"}.get(first, "")
+        name = f"{brand} {clean}".strip()
+        try:
+            opts = await live_options(self.tf, self.store, brand, clean)
+        except Exception:
+            log.warning("live options failed for %s", name, exc_info=True)
+            opts = {}
+        q, options = variant_question(dim, name, opts.get(dim, []), fallback)
+        return {"ok": False, "needs_clarification": True, "question": q, "asking": dim, "options": options,
+                "missing": missing}
+
     async def check_price(self, chat_id: str, brand: str, model: str, ram_gb=None, storage_gb=None, colour=None,
-                          pincode=None, budget=None, wait_s: float = 75.0) -> dict:
-        if looks_like_card_number(brand, model, ram_gb, storage_gb, colour, pincode, budget):
+                          pincode=None, budget=None, size=None, wait_s: float = 75.0) -> dict:
+        if looks_like_card_number(brand, model, ram_gb, storage_gb, colour, pincode, budget, size):
             return {"ok": False, "message": CARD_REPLY}
+        if size and str(size).strip() and str(size).strip().lower() not in (model or "").lower():
+            model = f"{model or ''} {str(size).strip()}".strip()
         spec = build_spec(brand or "", model or "", ram_gb=ram_gb, storage_gb=storage_gb, colour=colour,
-                          raw_query=f"{brand or ''} {model or ''}".strip())
+                          raw_query=f"{brand or ''} {model or ''}".strip(), need_colour=True)
         if isinstance(spec, Clarification):
+            if spec.missing and spec.missing[0] in ("storage", "ram", "colour"):
+                return await self._ask(spec.missing[0], brand or "", model or "", spec.question, spec.missing)
             return {"ok": False, "needs_clarification": True, "question": spec.question, "missing": spec.missing}
+        if (category(spec.brand, spec.model) == "other" and not size
+                and not re.search(r"\d\s*(?:inch|in\b|mm|cm)|[\"”]", spec.model, re.I)):
+            try:
+                opts = await live_options(self.tf, self.store, spec.brand, spec.model)
+            except Exception:
+                opts = {}
+            if len(opts.get("size", [])) >= 2:
+                q, options = variant_question("size", f"{spec.brand} {spec.model}", opts["size"], "")
+                return {"ok": False, "needs_clarification": True, "question": q, "asking": "size",
+                        "options": options, "missing": ["size"]}
         prev = self.active.get(chat_id)
         if prev and not prev.done():
             return {"ok": False, "message": "I'm still checking your last product. I'll send the result as soon as it's ready."}
