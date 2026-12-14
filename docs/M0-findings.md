@@ -58,3 +58,35 @@ language speed is irrelevant; RAM and parallelism matter. Changes for performanc
 4. **MCP served from the same process** (official `mcp` SDK 2.x `MCPServer`, stateless streamable HTTP), so no second
    service.
 5. Deterministic Python does all prices and ranking; the LLM only talks.
+
+## Live spike results (query "iPhone 16 128GB Black", pincode 628001)
+
+**TinySearch** (`location=IN`, `include_domains`): about 3.5 s per site, product pages found on all four.
+URL patterns confirmed: Amazon `/dp/<ASIN>`, Flipkart `/<slug>/p/itm…`, Croma `/<slug>/p/<digits>`, Reliance Digital
+`/product/<slug>-<digits>`. **URL slugs lie**: Croma `/apple-iphone-16-128gb-black-/p/309747` is an iPhone 16 Pro Max,
+and a Flipkart "16 Pro 128 GB" title sits on a `…-256-gb` slug. So matching must use the page title, not the URL.
+Amazon also lists bundles ("with Apple Care", ₹87,899), which the matcher must reject.
+
+**TinyFetch** (all 4 URLs in one request, 21.8 s total, bounded by Amazon at 20 s):
+
+| Site | Title | Price in markdown | Offers in markdown |
+| - | - | - | - |
+| Amazon | yes | yes (₹ listed + MRP) | headlines only ("Upto ₹4,394.95 discount on select Cr…") |
+| Flipkart | yes | yes | one headline ("Bank offers ₹3,495 off"), no conditions |
+| Croma | yes | **no** (price is JS-rendered) | none |
+| Reliance Digital | yes | yes (₹69,900, MRP ₹89,900) | none |
+
+**TinyAgent** (stealth, Flipkart, one goal doing everything): **did not finish in 150 s** and was cancelled
+(cancel returned 200, status CANCELLED). Roughly 31 steps, so about $0.50 for nothing. Where the time went:
+- 0–30 s: Flipkart showed a "Retry" soft block; the agent then logged "Reconfigure browser to bypass Flipkart soft
+  block" and got through. This touches hard rule 4 (needs a decision).
+- 60–140 s: the pincode box (modal, suggestions, re-entering the pincode several times).
+- Offers panel: opened at about 74 s.
+
+### Consequences for M1
+
+1. Fetch gives listed price, MRP and title for Amazon, Flipkart and Reliance for free. Use it first.
+2. The agent is needed for: full offer conditions (all four sites) and Croma's price. Give it **one short job**
+   (open the offers panel and copy each offer word for word), not the pincode.
+3. Pincode delivery checks cost about 60 s and half the steps. Leave them out of the default run; report delivery as
+   "not checked" unless the page shows it.
