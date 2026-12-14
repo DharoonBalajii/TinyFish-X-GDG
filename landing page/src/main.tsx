@@ -2,19 +2,15 @@ import { useState, useRef, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowRight,
+  Download,
+  X,
   Video,
   Plus,
   Camera,
   Mic,
   BadgeCheck,
   CheckCheck,
-  ShieldCheck,
-  Clock3,
-  CreditCard,
-  Trash2,
-  X,
   Phone,
-  Download,
   Bell,
   ScanSearch,
   Calculator,
@@ -36,15 +32,7 @@ function AssetSlot({ slotId }: { slotId: keyof typeof assets }) {
 const stores = ["Amazon.in", "Flipkart", "Croma", "Reliance Digital"];
 const product = "iPhone 16 · 128GB · Black";
 const bank = "HDFC Credit";
-const message = "iPhone 16 128GB black, pincode 628001, HDFC credit";
-const links = [
-  ["how", "How it works"],
-  ["stores", "Retailers"],
-  ["math", "Bank offers"],
-  ["privacy", "Privacy & safety"],
-];
 const money = (n: number) => "₹" + n.toLocaleString("en-IN");
-const number = import.meta.env.VITE_WHATSAPP_NUMBER;
 const scenes = [
   {
     art: "PHONE",
@@ -236,8 +224,8 @@ function PhoneDemo({
   rows,
   report,
 }: {
-  rows: { store: string; effective: number; discount: number }[];
   report: () => void;
+  rows: { store: string; effective: number; discount: number }[];
 }) {
   const phone = useRef<HTMLDivElement>(null);
   const [step, setStep] = useState(0);
@@ -301,7 +289,7 @@ function PhoneDemo({
             to a better deal
           </h2>
           <p>
-            Tell DealMate what you’re shopping for and which card you use. See
+            In this example, you share the gadget, bank and card type. See
             all four prices in one WhatsApp reply, then set an alert for your
             target price.
           </p>
@@ -321,14 +309,37 @@ function PhoneDemo({
               <div />
               <span>
                 <svg viewBox="0 0 78 16" fill="currentColor">
-                  {[5,8,11,14].map((h,i)=>(
-                    <rect key={h} x={i*5} y={15-h} width="3.7" height={h} rx="1"/>
+                  {[5, 8, 11, 14].map((h, i) => (
+                    <rect
+                      key={h}
+                      x={i * 5}
+                      y={15 - h}
+                      width="3.7"
+                      height={h}
+                      rx="1"
+                    />
                   ))}
-                  <path d="M23 5a14 14 0 0 1 20 0l-2.2 2.3a11 11 0 0 0-15.6 0zm3.8 3.8a8.8 8.8 0 0 1 12.4 0L37 11a5.7 5.7 0 0 0-8 0zm3.7 3.8a3.5 3.5 0 0 1 5 0L33 15.2z"/>
-                  <rect x="47" y=".5" width="28" height="15" rx="4.5" opacity=".28"/>
-                  <rect x="47" y=".5" width="24" height="15" rx="4"/>
-                  <path d="M76 5.5q3 2.5 0 5z" opacity=".5"/>
-                  <text x="60.5" y="12.2" fill="white" textAnchor="middle" fontSize="12" fontWeight="800">86</text>
+                  <path d="M23 5a14 14 0 0 1 20 0l-2.2 2.3a11 11 0 0 0-15.6 0zm3.8 3.8a8.8 8.8 0 0 1 12.4 0L37 11a5.7 5.7 0 0 0-8 0zm3.7 3.8a3.5 3.5 0 0 1 5 0L33 15.2z" />
+                  <rect
+                    x="47"
+                    y=".5"
+                    width="28"
+                    height="15"
+                    rx="4.5"
+                    opacity=".28"
+                  />
+                  <rect x="47" y=".5" width="24" height="15" rx="4" />
+                  <path d="M76 5.5q3 2.5 0 5z" opacity=".5" />
+                  <text
+                    x="60.5"
+                    y="12.2"
+                    fill="white"
+                    textAnchor="middle"
+                    fontSize="12"
+                    fontWeight="800"
+                  >
+                    86
+                  </text>
                 </svg>
               </span>
             </div>
@@ -407,8 +418,6 @@ function PhoneDemo({
 }
 
 function App() {
-  const [modal, setModal] = useState(""),
-    [copied, setCopied] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const rows = stores
     .map((store, i) => {
@@ -436,29 +445,20 @@ function App() {
     })
     .sort((a, b) => a.effective - b.effective);
   const best = rows[0];
-  function open(name: string) {
-    setCopied(false);
-    setModal(name);
-    dialog.current?.showModal();
-  }
-  function start() {
-    if (/^\d{8,15}$/.test(number))
-      window.open(
-        "https://wa.me/" + number + "?text=" + encodeURIComponent(message),
-        "_blank",
-        "noopener",
-      );
-    else open("Start on WhatsApp");
-  }
-  function cta(label = "Start on WhatsApp") {
+  function cta(primary = false) {
     return (
-      <button className="pill whatsapp-cta" onClick={start}>
-        <WhatsAppLogo /> {label}
-      </button>
+      <a
+        className={primary ? "pill primary whatsapp-cta" : "pill whatsapp-cta"}
+        href="https://wa.me/916385233509"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <WhatsAppLogo /> Start on WhatsApp
+      </a>
     );
   }
   function report() {
-    open("Sample results");
+    dialog.current?.showModal();
   }
   function download(type: string) {
     const data =
@@ -486,11 +486,6 @@ function App() {
       DealMate
     </a>
   );
-  const nav = links.map(([id, label]) => (
-    <a key={id} href={"#" + id}>
-      {label}
-    </a>
-  ));
   return (
     <>
       <main id="top">
@@ -505,37 +500,10 @@ function App() {
             DealMate compares live prices and bank offers across four Indian
             stores in one message.
           </p>
-          <button className="pill primary whatsapp-cta" onClick={start}>
-            <WhatsAppLogo /> Start on WhatsApp
-          </button>
+          {cta(true)}
           <Showcase />
         </section>
         <PhoneDemo rows={rows} report={report} />
-        <section className="wrap space" id="stores">
-          <h2>All four stores, every time.</h2>
-          <p>
-            Even a blocked page or a missing listing gets a line in your
-            results.
-          </p>
-          <div className="four">
-            {stores.map((s, i) => (
-              <div key={s}>
-                <h3>{s}</h3>
-                <small>Sample · 9:41 IST</small>
-                <span className={"status s" + i}>
-                  {
-                    [
-                      "✓ In stock",
-                      "Out of stock",
-                      "Blocked / CAPTCHA",
-                      "Listing not found",
-                    ][i]
-                  }
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
         <section className="light" id="math">
           <div className="wrap space">
             <h2>What will you actually pay?</h2>
@@ -608,110 +576,25 @@ function App() {
             </div>
           </div>
         </section>
-        <section className="dark" id="how">
-          <div className="wrap space">
-            <h2>How DealMate works</h2>
-            <div className="steps">
-              {[
-                [
-                  "Send a text.",
-                  "Share the model, pincode, bank and card type on WhatsApp. No extra app or signup.",
-                ],
-                [
-                  "Compare four stores.",
-                  "We check live listings and apply the eligible instant offer with its minimum spend and cap.",
-                ],
-                [
-                  "Buy or track.",
-                  "Tap “Buy here” to check out on the retailer’s site yourself, or set a price alert.",
-                ],
-              ].map(([h, p], i) => (
-                <div key={h}>
-                  <em>0{i + 1}</em>
-                  <h3>{h}</h3>
-                  <p>{p}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </section>
-        <section className="wrap space" id="privacy">
-          <h2>Built with hard rules.</h2>
-          <div className="four">
-            {(
-              [
-                [
-                  ShieldCheck,
-                  "You check out",
-                  "We never log in, add to your cart or buy for you.",
-                ],
-                [
-                  CreditCard,
-                  "No card numbers",
-                  "Only bank and card type are saved for offers. We reject 12–19 digit card numbers. Never send OTPs or passwords.",
-                ],
-                [
-                  Trash2,
-                  "Send /forget",
-                  "Immediately delete your data, including chats, saved cards and tracked items.",
-                ],
-                [
-                  Clock3,
-                  "Check the source",
-                  "Every price comes with a retailer link and the time we checked it in IST.",
-                ],
-              ] as const
-            ).map(([Icon, h, p]) => (
-              <div key={h}>
-                <Icon />
-                <h3>{h}</h3>
-                <p>{p}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-        <section className="wrap policies" aria-label="Legal information">
-          <article id="terms">
-            <h3>Terms and Conditions</h3>
-            <p>Our terms will be published here.</p>
-          </article>
-          <article id="privacy-policy">
-            <h3>Privacy Policy</h3>
-            <p>Our privacy policy will be published here.</p>
-          </article>
-        </section>
         <section className="closing">
           <div className="wrap">
             <div>
               <h2>Got a gadget in mind?</h2>
               {cta()}
             </div>
-            {assets.WHATSAPP_QR_CODE.ready && (
-              <AssetSlot slotId="WHATSAPP_QR_CODE" />
-            )}
+            <AssetSlot slotId="WHATSAPP_QR_CODE" />
           </div>
         </section>
       </main>
       <footer className="wrap">
-        <div>
-          {brand}
-          <div>
-            <strong>Product</strong>
-            {nav.slice(0, 3)}
-          </div>
-          <div>
-            <strong>Trust & transparency</strong>
-            {nav[3]}
-            <a href="#terms">Terms and Conditions</a>
-            <a href="#privacy-policy">Privacy Policy</a>
-            <button onClick={report}>Sample results ↗</button>
-          </div>
-        </div>
-        Built for TinyFish × GDG Build Day with AI coding assistance. Prices are
-        informational and time-stamped—always confirm on the retailer's page
-        before buying.
+        {brand}
+        <a href="#sample">WhatsApp demo</a>
+        <a href="#math">Bank offers</a>
+        <button onClick={report}>Sample results ↗</button>
+        <a href="/terms.html">Terms and Conditions</a>
+        <a href="/privacy.html">Privacy Policy</a>
       </footer>
-      <dialog ref={dialog}>
+      <dialog ref={dialog} aria-label="Sample results">
         <button
           className="close"
           aria-label="Close"
@@ -719,56 +602,35 @@ function App() {
         >
           <X />
         </button>
-        <h3>{modal}</h3>
-        {modal === "Start on WhatsApp" ? (
-          <>
-            <p>
-              The DealMate number isn’t linked yet. Copy a message to try when
-              it’s available.
-            </p>
-            <p>{message}</p>
-            <button
-              className="pill"
-              onClick={async () => {
-                await navigator.clipboard.writeText(message);
-                setCopied(true);
-              }}
-            >
-              {copied ? "Copied!" : "Copy message"}
+        <h3>Sample results</h3>
+        <p>
+          {product} · {bank} · 9:41 IST
+        </p>
+        {rows.map((r) => (
+          <details key={r.store}>
+            <summary>
+              {r.store} · {money(r.effective)}
+            </summary>
+            {r.seller} · In stock · {r.days}d delivery
+            <br />
+            Listed {money(r.listed)} ·{" "}
+            {r.discount
+              ? "10% instant discount on ₹50,000+, capped at " +
+                money(r.discount)
+              : "No instant offer"}
+            <br />
+            Buy here ↗ (preview only)
+          </details>
+        ))}
+        <p>Illustrative data · 4 of 4 checked</p>
+        <div className="flex gap-3">
+          {["csv", "json"].map((t) => (
+            <button key={t} className="pill" onClick={() => download(t)}>
+              <Download size={16} />
+              {t.toUpperCase()}
             </button>
-          </>
-        ) : (
-          <>
-            <p>
-              {product} · {bank} · 9:41 IST
-            </p>
-            {rows.map((r) => (
-              <details key={r.store}>
-                <summary>
-                  {r.store} · {money(r.effective)}
-                </summary>
-                {r.seller} · In stock · {r.days}d delivery
-                <br />
-                Listed {money(r.listed)} ·{" "}
-                {r.discount
-                  ? "10% instant discount on ₹50,000+, capped at " +
-                    money(r.discount)
-                  : "No instant offer"}
-                <br />
-                Buy here ↗ (preview only)
-              </details>
-            ))}
-            <p>Illustrative data · 4 of 4 checked · /r/demo</p>
-            <div className="flex gap-3">
-              {["csv", "json"].map((t) => (
-                <button key={t} className="pill" onClick={() => download(t)}>
-                  <Download size={16} />
-                  {t.toUpperCase()}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+          ))}
+        </div>
       </dialog>
     </>
   );

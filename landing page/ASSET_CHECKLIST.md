@@ -1,6 +1,6 @@
 # DealMate artwork
 
-Place artwork under public/assets and switch the corresponding ready flag in src/config/assets.ts. Keep the brand mark legible at 36px. Set VITE_WHATSAPP_NUMBER in .env.local to the full international number (digits only) and restart Vite. Test the QR against the same number.
+Place artwork under public/assets and switch the corresponding ready flag in src/config/assets.ts. Keep the brand mark legible at 36px. Replace public/assets/qr.svg if the WhatsApp chat link changes.
 
 | Slot                              | File                      | Pixels   | Ratio    | Background | Brief                                |
 | --------------------------------- | ------------------------- | -------- | -------- | ---------- | ------------------------------------ |
@@ -10,11 +10,11 @@ Place artwork under public/assets and switch the corresponding ready flag in src
 | FEATURE_EVIDENCE_DASHBOARD_VISUAL | public/assets/results.png | 800×200  | 800:200  | #FFFFFF    | Retailer evidence report             |
 | FEATURE_FILTER_VISUAL             | public/assets/filter.png  | 800×200  | 800:200  | #FFFFFF    | Product matching illustration        |
 | FEATURE_PRICE_ALERT_VISUAL        | public/assets/alert.png   | 1200×280 | 1200:280 | #FFF0BC    | Price tracking chat bubble           |
-| WHATSAPP_QR_CODE                  | public/assets/qr.png      | 480×480  | 480:480  | #FFFFFF    | Scannable WhatsApp code              |
+| WHATSAPP_QR_CODE                  | public/assets/qr.svg      | 480×480  | 480:480  | #FFFFFF    | Scannable WhatsApp code              |
 
 ## Current artwork
 
-The DealMate DM chat logo is active. The comparison and product filter now render in React. The QR stays hidden until configured. The six images below were created with built-in image generation and optimized for web delivery.
+The DealMate DM chat logo is active. The comparison and product filter now render in React. Both WhatsApp buttons and the QR above the footer link to https://wa.me/916385233509. The six images below were created with built-in image generation and optimized for web delivery.
 
 - public/assets/phone.webp — Wide 16:10 campaign photo. Two large overlapping Apple iPhone 16 phones in dynamic diagonal perspective, floating weightless, tilted clockwise 25 degrees. In front a vivid ultramarine blue phone seen from the back with two vertically stacked black cameras and subtle glossy Apple logo; behind a front view with luminous blue cyan flowing wallpaper and Dynamic Island. Tightly framed, phones extend past the bottom edge, camera cluster near upper center. Rich luminous cobalt-to-sky-blue studio gradient background. High-end polished photorealistic commercial studio photography, beautiful rim lighting, no lettering, no text, no UI or frames.
 - public/assets/audio.webp — Square product photo of a single pair of premium orange over-ear headphones, angled three-quarter view floating centrally on peach orange background. High-end polished photorealistic commercial studio photography, beautiful rim lighting, no lettering, no text, no UI or frames.

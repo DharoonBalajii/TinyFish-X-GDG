@@ -94,12 +94,12 @@ export const assets = {
   },
   WHATSAPP_QR_CODE: {
     slotId: "WHATSAPP_QR_CODE",
-    filePath: "/assets/qr.png",
+    filePath: "/assets/qr.svg",
     recommendedDimensions: "480x480px",
     aspectRatio: "480 / 480",
     theme: "light",
-    description: "Scannable WhatsApp code",
-    ready: false,
+    description: "Scan to message DealMate on WhatsApp",
+    ready: true,
     copy: "Say hi ↗",
   },
 } satisfies Record<string, Slot>;

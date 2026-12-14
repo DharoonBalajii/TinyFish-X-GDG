@@ -237,21 +237,6 @@ h2 {
 .offer svg:last-child {
   margin-top: 0.7em;
 }
-.policies {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 32px;
-  padding: 0 0 72px;
-}
-.policies article {
-  border-top: 1px solid #dedfe1;
-  padding-top: 28px;
-  scroll-margin-top: 32px;
-}
-.policies p {
-  margin-top: 10px;
-  color: #59615e;
-}
 small {
   display: block;
   font-size: 12px;
@@ -260,16 +245,7 @@ small {
 }
 b,
 details {
-  font:
-    400 13px "JetBrains Mono",
-    monospace;
-}
-.status {
-  border-radius: 99px;
-  padding: 7px 11px;
-  font: 550 12px "DM Sans Variable";
-  background: #dbfaea;
-  color: #006840;
+  font: 400 13px "JetBrains Mono", monospace;
 }
 .space p,
 dialog p {
@@ -288,35 +264,20 @@ h3 {
   font-weight: 620;
   line-height: 1.16;
 }
-.four,
-.grid6,
-.steps {
+.grid6 {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 18px;
   margin-top: 44px;
 }
-.four > div,
 .grid6 article {
   padding: 28px;
   border: 1px solid #dedfe1;
   border-radius: 22px;
   background: white;
 }
-.four h3,
-.grid6 h3,
-.steps h3 {
+.grid6 h3 {
   margin: 20px 0 12px;
-}
-.status {
-  display: inline-block;
-  margin-top: 18px;
-}
-.s1,
-.s2,
-.s3 {
-  background: #f5f3eb;
-  color: #655116;
 }
 .light {
   background: #f7f7f8;
@@ -348,47 +309,27 @@ h3 {
 .grid6 button {
   font-weight: 600;
 }
-.dark {
-  background: #111318;
-  color: white;
-}
-.steps {
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6%;
-}
-.steps em {
-  font-size: 78px;
-  color: #84efbd;
-}
-.steps p {
-  color: #cad1d1;
-}
 .closing .wrap {
   padding: 70px 0;
   justify-content: space-between;
 }
-.WHATSAPP_QR_CODE {
-  width: 15%;
-  background: white;
-  transform: rotate(5deg);
+.closing .WHATSAPP_QR_CODE {
+  width: 185px;
+  flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 8px 28px #13396016;
 }
-footer {
-  padding: 65px 0 40px;
-  font-size: 13px;
-  color: #606660;
-}
-footer > div {
+footer.wrap {
   display: flex;
-  gap: 12%;
-  align-items: start;
-  margin-bottom: 55px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px 28px;
+  padding: 36px 0;
+  color: #505a60;
+  font-size: 14px;
 }
-footer > div > div {
-  display: grid;
-  gap: 12px;
-}
-footer strong {
-  color: black;
+footer .brand {
+  margin-right: auto;
 }
 dialog {
   margin: auto;
@@ -413,14 +354,13 @@ summary {
   font-weight: bold;
   margin-bottom: 7px;
 }
-
-@media (max-width: 1100px) {
-  .space .four {
-    grid-template-columns: repeat(2, 1fr);
-  }
+footer a:hover, footer a:focus-visible {
+  color: #1257ca;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
+
 @media (max-width: 800px) {
-  .space .steps,
   .space .grid6 {
     grid-template-columns: 100%;
     gap: 18px;
@@ -432,25 +372,12 @@ summary {
   .space.wrap {
     padding: 65px 0;
   }
-  .closing .WHATSAPP_QR_CODE {
-    width: 100px;
-    flex-shrink: 0;
-  }
-  .wrap .steps em {
-    font-size: 54px;
-  }
-  footer.wrap > div {
-    flex-wrap: wrap;
-    gap: 30px;
-  }
+
   footer .brand {
     width: 100%;
   }
 }
 @media (max-width: 560px) {
-  .space .four {
-    grid-template-columns: 100%;
-  }
   .closing .wrap {
     align-items: start;
     flex-direction: column;
@@ -506,11 +433,6 @@ summary {
   font-weight: 500;
   padding: 10px;
 }
-.steps em {
-  font-style: normal;
-  color: #9adfff;
-  letter-spacing: -0.07em;
-}
 .closing {
   background: linear-gradient(120deg, #d9efff, #8ce5fc);
 }
@@ -518,13 +440,13 @@ summary {
   justify-content: center;
   text-align: center;
 }
-.closing button {
-  margin: auto;
+.closing .wrap {
+  align-items: center;
+  gap: clamp(28px, 6vw, 90px);
 }
-.four > div {
-  border-width: 1px 0 0;
-  border-radius: 0;
-  padding: 22px 0;
+.whatsapp-cta {
+  width: fit-content;
+  margin: auto;
 }
 @media (max-width: 1100px) {
   .gallery {
@@ -582,9 +504,6 @@ summary {
   .product-slide small {
     font-size: 2.5vw;
   }
-  .policies {
-    grid-template-columns: 1fr;
-  }
   .grid6 .matches {
     font-size: 13px;
   }
@@ -604,9 +523,7 @@ summary {
   }
 
   @supports (animation-timeline: view()) {
-    .grid6 article,
-    .steps > div,
-    .four > div {
+    .grid6 article {
       animation: enter linear both;
       animation-timeline: view();
       animation-range: entry 0% entry 32%;
